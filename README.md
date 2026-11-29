@@ -37,6 +37,9 @@ Any other Linux: install FPC 3.2.2 and the X11 dev packages and build it yoursel
    manager in Session Settings to `tiewm`, or from a console session put `exec tiewm` in `~/.xinitrc`. tiewm is only the window
    manager: bring your own panel (lxqt-panel works), and `picom` or [tiecomp](https://github.com/zead73/tiecomp) for shadows
    and transparency (tiecomp adds wobbly windows and a desktop cube).
+   **Wallpaper**: tiewm draws none. Under LXQt, PCManFM-Qt already does (right-click the desktop, Desktop Preferences). Without
+   a desktop program, set one with a tool such as `feh`, for example in `~/.xinitrc` before `exec tiewm`:
+   `feh --bg-fill ~/Pictures/wallpaper.png &`
 3. **Configure** (optional): `mkdir -p ~/.config/tiewm && cp /usr/share/doc/tiewm/tiewm.conf.example ~/.config/tiewm/tiewm.conf`,
    then edit it; the file documents every setting. See [Configuration](#configuration).
 
