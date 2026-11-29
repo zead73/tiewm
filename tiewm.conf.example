@@ -36,6 +36,13 @@
 #focus_mode = click
 #focus_delay = 250
 
+# false (default, as xfwm4 here): a new window always gets the focus (except one that asks not to).  true: a new window
+# whose _NET_WM_USER_TIME is older than your last input in the focused window opens beneath it and asks for attention.
+#prevent_focus_stealing = false
+
+# Thumbnails in the Alt+Tab switcher.  Needs a compositor (picom, tiecomp, ...); without one the plain list is shown.
+#alt_tab_thumbnails = true
+
 # The application's icon on the menu (left-most) button: auto = what the theme asks for (show_app_icon in its
 # themerc; Daloa does), true, or false.  The icon comes from the window's _NET_WM_ICON (the smallest one that is
 # at least 16 px, scaled to fit); applications that set none get a plain window glyph.

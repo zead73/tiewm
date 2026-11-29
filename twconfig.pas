@@ -53,6 +53,8 @@ type
     UndecoratedBorder: Integer;    { px of resize border around windows without a titlebar, 0 = none }
     FocusFollows: Boolean;         { focus the window under the pointer after FocusDelay ms (default: click to focus) }
     FocusDelay: Integer;
+    PreventFocusStealing: Boolean; { a new window older than your last input elsewhere does not take the focus }
+    AltTabThumbnails: Boolean;     { thumbnails in Alt+Tab while a compositor is running }
     FontGreyscale: Boolean;
     FontHinting: Integer;          { 0..3, -1 = leave to fontconfig }
     Palette: TThemePalette;
@@ -138,6 +140,8 @@ begin
   Result.UndecoratedBorder := 0;
   Result.FocusFollows := False;
   Result.FocusDelay := 250;
+  Result.PreventFocusStealing := False;
+  Result.AltTabThumbnails := True;
   Result.ShowAppIcon := -1;
   Result.FontGreyscale := True;
   Result.FontHinting := 3;
@@ -569,6 +573,16 @@ begin
     else if (LowerCase(V) = 'follow') or (LowerCase(V) = 'follow_mouse') then C.FocusFollows := True
     else Warn(C, Format('line %d: focus_mode must be click or follow, not "%s"', [Line, V]));
   end
+  else if K = 'prevent_focus_stealing' then
+  begin
+    if ParseBool(V, B) then C.PreventFocusStealing := B
+    else Warn(C, Format('line %d: prevent_focus_stealing must be true or false, not "%s"', [Line, V]));
+  end
+  else if K = 'alt_tab_thumbnails' then
+  begin
+    if ParseBool(V, B) then C.AltTabThumbnails := B
+    else Warn(C, Format('line %d: alt_tab_thumbnails must be true or false, not "%s"', [Line, V]));
+  end
   else if K = 'focus_delay' then
   begin
     N := StrToIntDef(V, -1);
@@ -750,6 +764,8 @@ begin
     'undecorated_border = ' + IntToStr(C.UndecoratedBorder) + #10 +
     'focus_mode = ' + IfThen(C.FocusFollows, 'follow', 'click') + #10 +
     'focus_delay = ' + IntToStr(C.FocusDelay) + #10 +
+    'prevent_focus_stealing = ' + BoolToStr(C.PreventFocusStealing, 'true', 'false') + #10 +
+    'alt_tab_thumbnails = ' + BoolToStr(C.AltTabThumbnails, 'true', 'false') + #10 +
     'show_app_icon = ' + IfThen(C.ShowAppIcon < 0, 'auto', BoolToStr(C.ShowAppIcon = 1, 'true', 'false')) + #10 +
     'font_greyscale = ' + BoolToStr(C.FontGreyscale, 'true', 'false') + #10 +
     'font_hinting = ' + IntToStr(C.FontHinting) + #10 +

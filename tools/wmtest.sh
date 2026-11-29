@@ -1333,6 +1333,230 @@ kill "$BMON" 2>/dev/null; wait "$BMON" 2>/dev/null; "$HERE/monset" 0 del=left >/
 
 stop_wm
 
+stop_clients
+echo "== 50. maximized and shaded asked for before mapping"
+start_wm
+newwin mdk -t "Fake panel" -w 1280 -h 40 -c 111111 -s 90 -p 0,760 -y dock
+newwin mx -t "Opens maximized" -w 300 -h 200 -c 336688 -s 90 -p 400,300 -S maximized_vert,maximized_horz; MX=$LAST_ID
+sec 0.5
+G=$(absgeom "$MX"); [ "$(field "$G" x)" -eq $M ] && [ "$(field "$G" y)" -eq $T ] && [ "$(field "$G" w)" -eq $((1280-2*M)) ]; RC=$?; check "it opens maximized into the work area ($G)" $RC
+xprop -id "$MX" _NET_WM_STATE | grep -q MAXIMIZED_VERT && xprop -id "$MX" _NET_WM_STATE | grep -q MAXIMIZED_HORZ; check "_NET_WM_STATE keeps both MAXIMIZED atoms" $?
+wmctrl -i -r "$MX" -b remove,maximized_vert,maximized_horz; sec 0.6
+G=$(absgeom "$MX"); [ "$(field "$G" x)" -eq 400 ] && [ "$(field "$G" y)" -eq 300 ] && [ "$(field "$G" w)" -eq 300 ] && [ "$(field "$G" h)" -eq 200 ]; RC=$?; check "unmaximizing gives the size and place it asked for ($G)" $RC
+newwin vo -t "Vertical only" -w 300 -h 200 -c 886633 -s 90 -p 500,200 -S maximized_vert; VO=$LAST_ID
+sec 0.5
+G=$(absgeom "$VO"); [ "$(field "$G" w)" -eq 300 ] && ! xprop -id "$VO" _NET_WM_STATE | grep -q MAXIMIZED; RC=$?; check "only one of the two atoms (partial maximize, not supported) is left alone ($G)" $RC
+newwin sd -t "Opens shaded" -w 300 -h 200 -c 668833 -s 90 -p 700,300 -S shaded; SD=$LAST_ID
+sec 0.5
+[ "$(frameh "$SD")" = "$T" ] && xprop -id "$SD" _NET_WM_STATE | grep -q SHADED; check "it opens rolled up to its titlebar" $?
+wmctrl -i -r "$SD" -b remove,shaded; sec 0.6
+[ "$(frameh "$SD")" = "$((200+T+M))" ]; check "unshading gives the full window" $?
+newwin mf -t "Max and full" -w 300 -h 200 -c 663388 -s 90 -p 400,300 -S maximized_vert,maximized_horz,fullscreen; MF=$LAST_ID
+sec 0.5
+G=$(absgeom "$MF"); [ "$(field "$G" w)" -eq 1280 ] && [ "$(field "$G" h)" -eq 800 ]; RC=$?; check "maximized plus fullscreen opens fullscreen ($G)" $RC
+wmctrl -i -r "$MF" -b remove,fullscreen; sec 0.6
+G=$(absgeom "$MF"); [ "$(field "$G" x)" -eq $M ] && [ "$(field "$G" w)" -eq $((1280-2*M)) ]; RC=$?; check "leaving fullscreen returns to maximized ($G)" $RC
+stop_wm
+stop_clients
+newwin ad -t "Left maximized" -w 1000 -h 600 -c 338888 -s 90 -p 100,60 -S maximized_vert,maximized_horz; AD=$LAST_ID
+start_wm; sec 0.6
+G=$(absgeom "$AD"); xprop -id "$AD" _NET_WM_STATE | grep -q MAXIMIZED_VERT && [ "$(field "$G" x)" -eq $M ] && [ "$(field "$G" w)" -eq $((1280-2*M)) ]; RC=$?; check "a window another WM left maximized is adopted maximized ($G)" $RC
+wmctrl -i -r "$AD" -b remove,maximized_vert,maximized_horz; sec 0.6
+G=$(absgeom "$AD"); [ "$(field "$G" w)" -lt 1100 ] && [ "$(field "$G" x)" -gt $M ]; RC=$?; check "and unmaximizing it gives a smaller window ($G)" $RC
+stop_wm
+
+stop_clients
+echo "== 51. _NET_WM_USER_TIME and prevent_focus_stealing"
+export TIEWM_CONFIG="$TMP/none.conf"; start_wm
+newwin ua1 -t "In use" -w 300 -h 200 -c 336688 -s 90 -p 100,100 -N 5000; U1=$LAST_ID
+newwin ua2 -t "Asks no focus" -w 300 -h 200 -c 886633 -s 90 -p 500,100 -N 0; U2=$LAST_ID
+[ "$(hexnorm "$(active)")" = "$(hexnorm "$U1")" ]; RC=$?; check "a user time of 0 opens without taking the focus" $RC
+newwin ua3 -t "Asks no focus, helper window" -w 300 -h 200 -c 668833 -s 90 -p 500,400 -N 0,h
+[ "$(hexnorm "$(active)")" = "$(hexnorm "$U1")" ]; RC=$?; check "also when the time is on a _NET_WM_USER_TIME_WINDOW" $RC
+newwin ua4 -t "Older" -w 300 -h 200 -c 663388 -s 90 -p 100,400 -N 1000; U4=$LAST_ID
+[ "$(hexnorm "$(active)")" = "$(hexnorm "$U4")" ]; RC=$?; check "by default an older time still gets the focus" $RC
+stop_wm; stop_clients
+printf 'prevent_focus_stealing = true\n' >"$TMP/c51.conf"; export TIEWM_CONFIG="$TMP/c51.conf"; start_wm
+newwin ub1 -t "In use" -w 300 -h 200 -c 336688 -s 90 -p 100,100 -N 5000; U1=$LAST_ID
+newwin ub2 -t "Older" -w 300 -h 200 -c 886633 -s 90 -p 150,150 -N 1000; U2=$LAST_ID
+[ "$(hexnorm "$(active)")" = "$(hexnorm "$U1")" ]; RC=$?; check "prevent_focus_stealing: an older window does not take the focus" $RC
+xprop -id "$U2" _NET_WM_STATE | grep -q DEMANDS_ATTENTION; check "it asks for attention instead" $?
+[ "$(stackpos "$U1")" -gt "$(stackpos "$U2")" ]; check "and opens beneath the window in use" $?
+newwin ub3 -t "Newer" -w 300 -h 200 -c 668833 -s 90 -p 500,300 -N 8000; U3=$LAST_ID
+[ "$(hexnorm "$(active)")" = "$(hexnorm "$U3")" ]; RC=$?; check "a newer one gets it" $RC
+stop_wm; stop_clients
+
+echo "== 52. per-monitor work areas and _NET_WM_FULLSCREEN_MONITORS (Xvfb :97, two monitors)"
+export TIEWM_CONFIG="$TMP/none.conf"
+Xvfb :97 -screen 0 2560x800x24 -nolisten tcp >/dev/null 2>&1 & XV97=$!
+sleep 1
+export DISPLAY=:97
+"$HERE/monset" 90 left=0,0,1280,800 right=1280,0,1280,800 >/dev/null 2>&1 & MONPID=$!
+sleep 0.7
+start_wm
+newwin wd -t "Left panel" -w 1280 -h 40 -c 111111 -s 90 -p 0,760 -y dock -B 0,1279,40
+sec 0.8
+areas() { xprop -root _GTK_WORKAREAS_D0 | sed 's/.*= //' | tr -d ' '; }
+[ "$(areas)" = "0,0,1280,760,1280,0,1280,800" ]; RC=$?; check "_GTK_WORKAREAS_D0 gives each monitor its own free area ($(areas))" $RC
+xprop -root _NET_SUPPORTED | grep -q _GTK_WORKAREAS; check "_GTK_WORKAREAS is advertised" $?
+if python3 -c 'import gi; gi.require_version("Gdk","3.0")' 2>/dev/null; then
+  GDK=$(GDK_BACKEND=x11 python3 -c 'import gi; gi.require_version("Gdk","3.0"); from gi.repository import Gdk
+d=Gdk.Display.get_default()
+for i in range(d.get_n_monitors()):
+    r=d.get_monitor(i).get_workarea(); print("%d,%d,%d,%d" % (r.x,r.y,r.width,r.height), end=" ")' 2>/dev/null)
+  [ "${GDK#0,0,1280,760 1280,0,1280,800 }" != "$GDK" ]; RC=$?; check "GTK itself reads a different work area for each monitor ($GDK)" $RC
+fi
+newwin fs1 -t "Spans both" -w 300 -h 200 -c 884422 -s 90 -p 100,100 -S fullscreen -O 0,0,0,1; F1=$LAST_ID
+sec 0.5
+G=$(absgeom "$F1"); [ "$(field "$G" x)" -eq 0 ] && [ "$(field "$G" w)" -eq 2560 ] && [ "$(field "$G" h)" -eq 800 ]; RC=$?; check "set before mapping: fullscreen covers both monitors ($G)" $RC
+wmctrl -i -r "$F1" -b remove,fullscreen; sec 0.6
+G=$(absgeom "$F1"); [ "$(field "$G" x)" -eq 100 ] && [ "$(field "$G" w)" -eq 300 ]; RC=$?; check "leaving fullscreen puts it back ($G)" $RC
+stop_clients
+newwin fs2 -t "Moves" -w 300 -h 200 -c 224488 -s 90 -p 100,100 -S fullscreen -o 1,1,1,1,2; F2=$LAST_ID
+sleep 2.8
+G=$(absgeom "$F2"); [ "$(field "$G" x)" -eq 1280 ] && [ "$(field "$G" w)" -eq 1280 ]; RC=$?; check "client message: a fullscreen window moves to the monitor it names ($G)" $RC
+xprop -id "$F2" _NET_WM_FULLSCREEN_MONITORS | grep -q "= 1, 1, 1, 1"; check "and the property records it" $?
+stop_clients
+newwin fs3 -t "Nonsense" -w 300 -h 200 -c 448822 -s 90 -p 100,100 -S fullscreen -O 7,7,7,7; F3=$LAST_ID
+sec 0.5
+G=$(absgeom "$F3"); [ "$(field "$G" x)" -eq 0 ] && [ "$(field "$G" w)" -eq 1280 ]; RC=$?; check "monitor numbers that do not exist are ignored ($G)" $RC
+stop_clients; stop_wm
+kill "$MONPID" "$XV97" 2>/dev/null; wait "$MONPID" "$XV97" 2>/dev/null
+export DISPLAY=:99
+
+echo "== 53. icons for windows without _NET_WM_ICON"
+D="$TMP/xdg"; mkdir -p "$D/applications" "$D/icons/hicolor/32x32/apps" "$D/pixmaps"
+printf '[Desktop Entry]\nType=Application\nName=T\nIcon=by-startup-class\nStartupWMClass=ZzStartup\n' >"$D/applications/something.desktop"
+printf '[Desktop Entry]\nType=Application\nName=U\nIcon=by-file-name\n' >"$D/applications/org.example.zzreverse.desktop"
+magick -size 32x32 xc:'#00ff00' "PNG32:$D/icons/hicolor/32x32/apps/by-startup-class.png"
+magick -size 32x32 xc:'#ff00ff' "PNG32:$D/icons/hicolor/32x32/apps/by-file-name.png"
+magick -size 32x32 xc:'#00ffff' "$D/pixmaps/zzpix.xpm"
+export TIEWM_CONFIG="$TMP/none.conf"
+XDG_DATA_HOME="$D" XDG_DATA_DIRS="$D" start_wm
+iconpx() { import -window root "$TMP/icon.png" 2>/dev/null; magick "$TMP/icon.png" -format '%[hex:p{'$(( $1 + 13 ))','$(( $2 - 10 ))'}]' info:; }
+newwin k1 -t "Hint icon" -w 300 -h 200 -c 444444 -s 60 -p 400,300 -K ff8000
+[ "$(iconpx 400 300)" = "FF8000" ]; check "the icon pixmap in WM_HINTS is used" $?
+stop_clients
+newwin k2 -t "Startup class" -w 300 -h 200 -c 444444 -s 60 -p 400,300 -C zz,ZzStartup
+[ "$(iconpx 400 300)" = "00FF00" ]; check "the .desktop file whose StartupWMClass matches gives the icon" $?
+stop_clients
+newwin k3 -t "File name" -w 300 -h 200 -c 444444 -s 60 -p 400,300 -C zzreverse,Zzreverse
+[ "$(iconpx 400 300)" = "FF00FF" ]; check "else a .desktop file named after the class" $?
+stop_clients
+newwin k4 -t "Pixmaps" -w 300 -h 200 -c 444444 -s 60 -p 400,300 -C zzpix,Zzpix
+[ "$(iconpx 400 300)" = "00FFFF" ]; check "else a file in pixmaps (XPM)" $?
+stop_clients
+newwin k5 -t "Unknown" -w 300 -h 200 -c 444444 -s 60 -p 400,300 -C zznothing,Zznothing
+[ "$(iconpx 400 300)" = "E9ECEF" ]; check "an unknown application keeps the generic glyph" $?
+stop_clients; stop_wm
+
+echo "== 54. Alt+Tab thumbnails with a compositor running"
+export TIEWM_CONFIG="$TMP/none.conf"
+"$HERE/fakecomp" 60 & FC=$!
+sleep 0.5; start_wm
+newwin t1 -t "Red" -w 300 -h 200 -c cc2222 -s 60 -p 100,100
+newwin t2 -t "Green" -w 300 -h 200 -c 22cc22 -s 60 -p 150,130
+newwin t3 -t "Blue" -w 300 -h 200 -c 2222cc -s 60 -p 200,160
+ovr() { "$XG" | grep -a "override=1" | grep -a "viewable=1" | head -1; }
+popcount() {  # pixels of colour $1 inside the popup
+  import -window root "$TMP/thumbs.png" 2>/dev/null
+  local O x y w h; O=$(ovr); x=$(field "$O" x); y=$(field "$O" y); w=$(field "$O" w); h=$(field "$O" h)
+  magick "$TMP/thumbs.png" -crop ${w}x${h}+${x}+${y} +repage -format %c histogram:info: | grep -i "#$1" | sed 's/^ *\([0-9]*\):.*/\1/' | head -1
+}
+"$XDO" keydown Alt_L key Tab; sec 0.8
+O=$(ovr); [ "$(field "$O" w)" -gt 700 ]; RC=$?; check "the switcher is a row of thumbnails, not a list ($O)" $RC
+R=$(popcount CC2222); Gn=$(popcount 22CC22); B=$(popcount 2222CC)
+[ "${R:-0}" -gt 10000 ] && [ "${Gn:-0}" -gt 10000 ] && [ "${B:-0}" -gt 10000 ]; RC=$?; check "each window's picture is in it, covered ones too (red $R green $Gn blue $B pixels)" $RC
+"$XDO" key Tab; sec 0.5
+[ -n "$(ovr)" ]; check "cycling on keeps it" $?
+"$XDO" keyup Alt_L; sec 0.5
+[ -z "$(ovr)" ]; check "releasing Alt closes it" $?
+stop_wm
+printf 'alt_tab_thumbnails = false\n' >"$TMP/c54.conf"; export TIEWM_CONFIG="$TMP/c54.conf"; start_wm
+"$XDO" keydown Alt_L key Tab; sec 0.6
+O=$(ovr); [ "$(field "$O" w)" -lt 500 ]; RC=$?; check "alt_tab_thumbnails = false keeps the list ($O)" $RC
+"$XDO" keyup Alt_L; sec 0.4
+kill "$FC" 2>/dev/null; wait "$FC" 2>/dev/null
+stop_clients; stop_wm
+
+stop_clients
+echo "== 55. window states survive a restart of tiewm"
+export TIEWM_CONFIG="$TMP/none.conf"; start_wm
+newwin r1 -t "Will be maximized" -w 300 -h 200 -c 336688 -s 90 -p 100,100; R1=$LAST_ID
+newwin r2 -t "Will be fullscreen" -w 320 -h 220 -c 886633 -s 90 -p 500,150; R2=$LAST_ID
+newwin r3 -t "Will be shaded" -w 300 -h 200 -c 668833 -s 90 -p 200,450; R3=$LAST_ID
+newwin r4 -t "On top" -w 200 -h 100 -c 663388 -s 90 -p 900,500; R4=$LAST_ID
+wmctrl -i -r "$R1" -b add,maximized_vert,maximized_horz; sec 0.4
+wmctrl -i -r "$R2" -b add,fullscreen; sec 0.4
+wmctrl -i -r "$R3" -b add,shaded; sec 0.4
+wmctrl -i -r "$R4" -b add,above; sec 0.4
+stop_wm; sec 0.4; start_wm; sec 0.8
+G=$(absgeom "$R1"); xprop -id "$R1" _NET_WM_STATE | grep -q MAXIMIZED_VERT && [ "$(field "$G" w)" -eq $((1280-2*M)) ]; RC=$?; check "still maximized after the restart ($G)" $RC
+G=$(absgeom "$R2"); xprop -id "$R2" _NET_WM_STATE | grep -q FULLSCREEN && [ "$(field "$G" w)" -eq 1280 ] && [ "$(field "$G" h)" -eq 800 ]; RC=$?; check "still fullscreen ($G)" $RC
+xprop -id "$R3" _NET_WM_STATE | grep -q SHADED && [ "$(frameh "$R3")" = "$T" ]; check "still shaded" $?
+xprop -id "$R4" _NET_WM_STATE | grep -q ABOVE; check "still always on top" $?
+wmctrl -i -r "$R1" -b remove,maximized_vert,maximized_horz; sec 0.6
+G=$(absgeom "$R1"); [ "$(field "$G" x)" -eq 100 ] && [ "$(field "$G" y)" -eq 100 ] && [ "$(field "$G" w)" -eq 300 ]; RC=$?; check "unmaximizing returns to the place from before the restart ($G)" $RC
+wmctrl -i -r "$R2" -b remove,fullscreen; sec 0.6
+G=$(absgeom "$R2"); [ "$(field "$G" x)" -eq 500 ] && [ "$(field "$G" y)" -eq 150 ] && [ "$(field "$G" w)" -eq 320 ]; RC=$?; check "so does leaving fullscreen ($G)" $RC
+wmctrl -i -r "$R3" -b remove,shaded; sec 0.6
+[ "$(frameh "$R3")" = "$((200+T+M))" ]; check "unshading gives the whole window" $?
+stop_wm; stop_clients
+
+echo "== 56. a borderless window the size of the screen covers the panel"
+start_wm
+newwin gp -t "Fake panel" -w 1280 -h 40 -c 111111 -s 90 -p 0,0 -y dock -B 0,1279,0; GP=$LAST_ID
+newwin gg -t "Borderless game" -w 1280 -h 800 -c 884422 -s 90 -p 0,0 -D none; GG=$LAST_ID
+sec 0.6
+G=$(absgeom "$GG"); [ "$(field "$G" x)" -eq 0 ] && [ "$(field "$G" y)" -eq 0 ]; RC=$?; check "it opens at the screen's corner ($G)" $RC
+[ "$(stackpos "$GG")" -gt "$(toppos "$GP")" ]; check "and lies over the panel" $?
+newwin gn -t "Other" -w 300 -h 200 -c 228844 -s 90 -p 200,200; GN=$LAST_ID
+sec 0.4
+[ "$(stackpos "$GN")" -lt "$(toppos "$GP")" ]; check "with another window in use the panel is back on top" $?
+wmctrl -i -a "$GG"; sec 0.6
+[ "$(stackpos "$GG")" -gt "$(toppos "$GP")" ]; check "back in the game it covers the panel again" $?
+wmctrl -i -r "$GG" -e 10,100,100,600,400; sec 0.6
+[ "$(stackpos "$GG")" -lt "$(toppos "$GP")" ]; check "made smaller, it goes under the panel" $?
+stop_clients
+newwin gp2 -t "Panel without strut" -w 1280 -h 40 -c 111111 -s 60 -p 0,0 -y dock; GP=$LAST_ID
+newwin gm -t "Borderless maximized" -w 300 -h 200 -c 884422 -s 60 -p 300,300 -D none -S maximized_vert,maximized_horz; GM=$LAST_ID
+sec 0.6
+[ "$(stackpos "$GM")" -lt "$(toppos "$GP")" ]; check "a maximized borderless window is not mistaken for one" $?
+stop_wm; stop_clients
+
+echo "== 57. SVG application icons"
+D="$TMP/xdgsvg"; mkdir -p "$D/applications" "$D/icons/hicolor/scalable/apps" "$D/other"
+svg() { printf '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="%s"/></svg>' "$1"; }
+svg '#00ff00' >"$D/icons/hicolor/scalable/apps/zzsvg.svg"
+svg '#ff00ff' >"$D/other/abs.svg"
+printf '[Desktop Entry]\nType=Application\nName=S\nIcon=%s\nStartupWMClass=ZzAbs\n' "$D/other/abs.svg" >"$D/applications/abs.desktop"
+XDG_DATA_HOME="$D" XDG_DATA_DIRS="$D" start_wm
+iconpx() { import -window root "$TMP/icon.png" 2>/dev/null; magick "$TMP/icon.png" -format '%[hex:p{'$(( $1 + 13 ))','$(( $2 - 10 ))'}]' info:; }
+newwin v1 -t "Scalable" -w 300 -h 200 -c 444444 -s 60 -p 400,300 -C zzsvg,Zzsvg
+[ "$(iconpx 400 300)" = "00FF00" ]; check "an application with only a scalable SVG icon shows it" $?
+stop_clients
+newwin v2 -t "Absolute" -w 300 -h 200 -c 444444 -s 60 -p 400,300 -C zzabs,ZzAbs
+[ "$(iconpx 400 300)" = "FF00FF" ]; check "also an Icon= that is the path of an SVG file" $?
+stop_clients; stop_wm
+
+echo "== 58. minimized windows keep a thumbnail"
+"$HERE/fakecomp" 60 & FC=$!
+sleep 0.5; start_wm
+newwin m1 -t "Red" -w 300 -h 200 -c cc2222 -s 60 -p 100,100; M1=$LAST_ID
+newwin m2 -t "Green" -w 300 -h 200 -c 22cc22 -s 60 -p 500,130
+wmctrl -i -a "$M1"; sec 0.4
+"$XDO" keydown Alt_L key F9 keyup Alt_L; sec 0.5
+[ "$(viewable "$M1")" = "0" ]; check "the red window is minimized" $?
+ovr() { "$XG" | grep -a "override=1" | grep -a "viewable=1" | head -1; }
+"$XDO" keydown Alt_L key Tab key Tab; sec 0.8
+# the second Tab is back on the first window, so red is still minimized
+import -window root "$TMP/mini.png" 2>/dev/null
+O=$(ovr); R=$(magick "$TMP/mini.png" -crop $(field "$O" w)x$(field "$O" h)+$(field "$O" x)+$(field "$O" y) +repage -format %c histogram:info: | grep -i "#CC2222" | sed 's/^ *\([0-9]*\):.*/\1/' | head -1)
+[ "${R:-0}" -gt 10000 ]; RC=$?; check "its picture, not just its icon, is in the switcher (red $R pixels)" $RC
+"$XDO" keyup Alt_L; sec 0.5
+kill "$FC" 2>/dev/null; wait "$FC" 2>/dev/null
+stop_clients; stop_wm
+
 echo
 echo "passed $PASS, failed $FAIL"
 [ "$FAIL" -eq 0 ]

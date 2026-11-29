@@ -13,7 +13,7 @@ interface
 
 uses
   ctypes, SysUtils, StrUtils, Classes, BaseUnix, x, xlib, xutil, xatom, cursorfont, keysym,
-  twimage, twtheme, twxft, twxdraw, twxshape, twxrandr, twconfig, twlog, twmenu;
+  twimage, twtheme, twxft, twxdraw, twxshape, twxrandr, twicons, twxcomposite, twconfig, twlog, twmenu;
 
 type
   TClient = class
@@ -28,12 +28,20 @@ type
     MinAspX, MinAspY, MaxAspX, MaxAspY: Integer;                  { aspect-ratio limits (width:height), 0 = none }
     Leader: TWindow;              { WM_CLIENT_LEADER: the window that names this window's group, 0 = none }
     UrgentHint: Boolean;          { WM_HINTS urgency bit is set }
+    HasUserTime: Boolean;         { _NET_WM_USER_TIME is set }
+    UserTime: culong;             { server time of the user's last input in this window }
+    TimeWin: TWindow;             { _NET_WM_USER_TIME_WINDOW: where the app keeps the time, 0 = on the window itself }
+    HasFsMon: Boolean;            { _NET_WM_FULLSCREEN_MONITORS }
+    FsMon: array[0..3] of Integer;{ monitor numbers giving its top, bottom, left and right edge }
     Gravity: Integer;             { ICCCM win_gravity: 1 NorthWest (default) .. 9 SouthEast, 10 Static }
     Maximized, Fullscreen, Iconic, Above, Below, Shaded, Modal, StartIconic: Boolean;
     Extra: array of TAtom;        { other _NET_WM_STATE atoms the app set (skip_taskbar...): kept as they are }
     Decorated: Boolean;           { False: no frame graphics at all (the app draws its own) }
     ResName, ResClass: string;    { WM_CLASS: instance and class }
-    Icon: TImg;                   { scaled _NET_WM_ICON for the menu button, nil = none set }
+    Icon: TImg;                   { scaled icon for the menu button, nil = none found }
+    NetIcon: Boolean;             { it came from _NET_WM_ICON }
+    Thumb: TImg;                  { picture of the window while Alt+Tab shows thumbnails }
+    MiniPic: TImg;                { the picture taken as it was last minimized }
     HoverLetter, PressLetter: Char;     { titlebar button under the pointer / being held down, #0 = none }
     PaintedHover, PaintedPress: Char;
     PaintedToggled: string;
@@ -95,6 +103,8 @@ type
     aPing, aClientLeader, aMoveResize, aMoveResizeWin, aAllowed, aReqExtents, aTypeSplash: TAtom;
     aCompSel, aCompMove: TAtom;    { hints for a compositor that asks for them, see SendMoveHint }
     aCompCube, aKeepsMapped: TAtom;
+    aUserTime, aUserTimeWin, aFsMonitors, aGtkWorkareas, aRestore: TAtom;
+    FHadCover: Boolean;      { the last restack found a window covering a screen }
     { set while a compositor wants windows of other workspaces left mapped }
     FKeepOwner: TWindow;
     FActions: array[0..11] of TAtom;
@@ -120,6 +130,7 @@ type
     FCycleIdx: Integer;
     FFocusCand: TClient;     { focus-follows-mouse: the window the pointer entered, waiting for its delay }
     FFocusDue: Int64;
+    FCycleThumbs: Boolean;   { this Alt+Tab shows thumbnails (a compositor is running) }
     FCycleWin: TWindow;      { the Alt+Tab list while cycling, 0 = not shown }
     FPressClient: TClient;
     FPressLetter: Char;
@@ -135,6 +146,12 @@ type
     function GetProp(Win: TWindow; Prop, ReqType: TAtom; out N: culong): PByte;
     function GetAtoms(Win: TWindow; Prop: TAtom): TList;
     function ReadName(Win: TWindow): string;
+    procedure ReadUserTime(C: TClient);
+    function MayTakeFocus(C: TClient): Boolean;
+    function FsMonitorsValid(const M: array of Integer): Boolean;
+    procedure ReadFsMonitors(C: TClient);
+    procedure FullscreenRect(C: TClient; out AX, AY, AW, AH: Integer);
+    procedure FitFullscreen(C: TClient);
     procedure ReadHints(C: TClient);
     function WindowTypeIs(Win: TWindow; T: TAtom): Boolean;
     function IsUnframed(Win: TWindow): Boolean;
@@ -143,6 +160,9 @@ type
     function BelongsTo(C, Main: TClient): Boolean;
     function CoveringFullscreen: TClient;
     function AnyFullscreen: Boolean;
+    function ScreenSized(C: TClient): Boolean;
+    function Covers(C: TClient): Boolean;
+    function ReadRestore(Win: TWindow; out RX, RY, RW, RH: Integer): Boolean;
     procedure RestackFullscreen;
     function OnDesk(C: TClient): Boolean;
     function VisibleNow(C: TClient): Boolean;
@@ -190,13 +210,15 @@ type
     procedure SetShaded(C: TClient; On: Boolean);
     function WantsDecorations(Win: TWindow): Boolean;
     procedure ReadClass(C: TClient);
-    procedure ReadStates(C: TClient; out Sticky, Full: Boolean);
+    procedure ReadStates(C: TClient; out Sticky, Full, Maxed, Shade: Boolean);
     function ExtraHas(C: TClient; A: TAtom): Boolean;
     procedure ExtraSet(C: TClient; A: TAtom; On: Boolean);
     function WmStateOf(Win: TWindow): Integer;
     function ModalBlocker(C: TClient): TClient;
     function ResolveModal(C: TClient): TClient;
     procedure ReadIcon(C: TClient);
+    procedure ReadNetIcon(C: TClient);
+    function ScaleImg(Img: TImg): TImg;
     function ShowIcon: Boolean;
     procedure SetHover(C: TClient; L: Char);
     procedure OnLeave(var Ev: TXCrossingEvent);
@@ -226,6 +248,10 @@ type
     procedure StepCycle(Dir: Integer);
     procedure EndCycle;
     procedure DrawCycleList;
+    procedure DrawCycleThumbs;
+    function ThumbsPossible: Boolean;
+    function GrabThumb(C: TClient): TImg;
+    procedure ShowCycleWindow(X, Y, W, H: Integer);
     procedure HideCycleList;
     procedure UpdateClientList;
     procedure SetWmState(C: TClient; State: Integer);
@@ -473,6 +499,9 @@ begin
   aTypeSplash := A('_NET_WM_WINDOW_TYPE_SPLASH');
   aCompSel := A('_TIECOMP_S' + IntToStr(FScr)); aCompMove := A('_TIECOMP_MOVE');
   aCompCube := A('_TIECOMP_CUBE'); aKeepsMapped := A('_TIEWM_KEEPS_MAPPED');
+  aUserTime := A('_NET_WM_USER_TIME'); aUserTimeWin := A('_NET_WM_USER_TIME_WINDOW');
+  aFsMonitors := A('_NET_WM_FULLSCREEN_MONITORS'); aGtkWorkareas := A('_GTK_WORKAREAS');
+  aRestore := A('_TIEWM_RESTORE');
   FActions[0] := A('_NET_WM_ACTION_MOVE'); FActions[1] := A('_NET_WM_ACTION_RESIZE');
   FActions[2] := A('_NET_WM_ACTION_MINIMIZE'); FActions[3] := A('_NET_WM_ACTION_SHADE');
   FActions[4] := A('_NET_WM_ACTION_STICK'); FActions[5] := A('_NET_WM_ACTION_MAXIMIZE_HORZ');
@@ -854,10 +883,30 @@ begin
   for I := 0 to FClients.Count - 1 do
   begin
     C := TClient(FClients[I]);
-    if not (C.Fullscreen and VisibleNow(C)) then Continue;
+    if not (Covers(C) and VisibleNow(C)) then Continue;
     if (FFocused <> nil) and BelongsTo(FFocused, C) then Exit(C);
     if (FFocused = nil) or (MonitorOf(FFocused) <> MonitorOf(C)) then Result := C;
   end;
+end;
+
+{ A window without a titlebar whose client is exactly a monitor: what many games do instead of
+  asking for fullscreen. (A maximized window is not one, even where no panel takes any room.) }
+function TWM.ScreenSized(C: TClient): Boolean;
+var
+  I: Integer;
+  E: TExt;
+begin
+  Result := False;
+  if C.Decorated or C.Maximized or C.Fullscreen or C.Iconic then Exit;
+  E := Ext(C);
+  for I := 0 to High(FMon) do
+    if (C.X + E.L = FMon[I].X) and (C.Y + E.T = FMon[I].Y) and (C.W - E.L - E.R = FMon[I].W) and
+       (C.H - E.T - E.B = FMon[I].H) then Exit(True);
+end;
+
+function TWM.Covers(C: TClient): Boolean;
+begin
+  Result := C.Fullscreen or ScreenSized(C);
 end;
 
 function TWM.AnyFullscreen: Boolean;
@@ -865,14 +914,19 @@ var
   I: Integer;
 begin
   for I := 0 to FClients.Count - 1 do
-    if TClient(FClients[I]).Fullscreen then Exit(True);
+    if Covers(TClient(FClients[I])) then Exit(True);
   Result := False;
 end;
 
 { after a change of focus or of what is visible: only matters while something is fullscreen }
 procedure TWM.RestackFullscreen;
+var
+  Now: Boolean;
 begin
-  if AnyFullscreen then Restack;
+  { also once after the last one is gone, so the panel comes back up }
+  Now := AnyFullscreen;
+  if Now or FHadCover then Restack;
+  FHadCover := Now;
 end;
 
 procedure TWM.ReadStruts(var D: TDock);
@@ -1026,6 +1080,16 @@ var
   AX, AY, AW, AH, I: Integer;
   V: array of culong;
 begin
+  { EWMH has one work area per desktop; GTK reads one per monitor from these (monitors in the server's order) }
+  SetLength(V, 4 * Length(FMon));
+  for I := 0 to High(FMon) do
+  begin
+    WorkAreaOf(I, AX, AY, AW, AH);
+    V[4 * FMon[I].Index] := culong(AX); V[4 * FMon[I].Index + 1] := culong(AY);
+    V[4 * FMon[I].Index + 2] := culong(AW); V[4 * FMon[I].Index + 3] := culong(AH);
+  end;
+  for I := 0 to FNumDesk - 1 do
+    SetCards(FRoot, XInternAtom(FDpy, PChar('_GTK_WORKAREAS_D' + IntToStr(I)), 0), V);
   WorkArea(AX, AY, AW, AH);
   SetLength(V, 4 * FNumDesk);
   for I := 0 to FNumDesk - 1 do
@@ -1039,7 +1103,7 @@ procedure TWM.SetupEwmh;
 var
   Sup: array of culong;
   Name: string;
-  Atoms: array[0..29] of TAtom;
+  Atoms: array[0..33] of TAtom;
   Names: string;
   Zero: array of culong;
   I: Integer;
@@ -1058,6 +1122,7 @@ begin
   Atoms[21] := aModal; Atoms[22] := aSkipTaskbar; Atoms[23] := aSkipPager; Atoms[24] := aDemandsAttn;
   Atoms[25] := aBelow; Atoms[26] := aMoveResize; Atoms[27] := aMoveResizeWin;
   Atoms[28] := aAllowed; Atoms[29] := aReqExtents;
+  Atoms[30] := aUserTime; Atoms[31] := aUserTimeWin; Atoms[32] := aFsMonitors; Atoms[33] := aGtkWorkareas;
   SetLength(Sup, Length(Atoms));
   for I := 0 to High(Atoms) do Sup[I] := Atoms[I];
   SetCards(FRoot, aSupported, Sup);
@@ -1199,16 +1264,21 @@ end;
 
 { The states an application sets before mapping its window. Everything tiewm does not manage itself
   (skip_taskbar, skip_pager, demands_attention, ...) is remembered and written back, so the panel
-  still sees it. Fullscreen is honoured too (games and Wine set it only this way); maximized/shaded/hidden
-  are not, and are requested by client message after mapping. }
-procedure TWM.ReadStates(C: TClient; out Sticky, Full: Boolean);
+  still sees it. Modal, above, below, sticky, fullscreen, maximized (both directions together: there
+  is no partial maximize) and shaded are honoured; hidden is the window manager's own to set, and an
+  app that wants to start minimized says so in WM_HINTS. }
+procedure TWM.ReadStates(C: TClient; out Sticky, Full, Maxed, Shade: Boolean);
 var
   L: TList;
   I: Integer;
   A: TAtom;
+  Vert, Horz: Boolean;
 begin
   Sticky := False;
   Full := False;
+  Shade := False;
+  Vert := False;
+  Horz := False;
   SetLength(C.Extra, 0);
   L := GetAtoms(C.Win, aNetWmState);
   try
@@ -1220,9 +1290,12 @@ begin
       else if A = aBelow then C.Below := True
       else if A = aSticky then Sticky := True
       else if A = aFullscreen then Full := True
-      else if (A = aMaxVert) or (A = aMaxHorz) or (A = aShaded) or (A = aHidden) then
+      else if A = aMaxVert then Vert := True
+      else if A = aMaxHorz then Horz := True
+      else if A = aShaded then Shade := True
+      else if A = aHidden then
       begin
-        { not honoured at map time }
+        { dropped: tiewm sets it when it minimizes a window }
       end
       else ExtraSet(C, A, True);
     end;
@@ -1230,6 +1303,7 @@ begin
   finally
     L.Free;
   end;
+  Maxed := Vert and Horz;
 end;
 
 { the WM_STATE a previous window manager left on a window, -1 if there is none }
@@ -1516,6 +1590,7 @@ begin
     XMoveResizeWindow(FDpy, C.Win, Ext(C).L, Ext(C).T, CW, CH);   { extents can change (maximize) }
   if Resized then Repaint(C, True);
   SendConfigure(C);
+  if not C.Decorated then RestackFullscreen;   { it may have become, or stopped being, screen-sized }
 end;
 
 { ICCCM window gravity: where the frame goes so that the position an app asked
@@ -1571,9 +1646,34 @@ begin
   if C.Y + C.H > AY + AH then C.Y := AY + AH - C.H;
   if C.X < AX then C.X := AX;
   if C.Y < AY then C.Y := AY;
+  { a borderless window the size of the monitor means to cover it, panel and all }
+  if (not C.Decorated) and (C.W - E.L - E.R = FMon[Mn].W) and (C.H - E.T - E.B = FMon[Mn].H) then
+  begin
+    C.X := FMon[Mn].X - E.L;
+    C.Y := FMon[Mn].Y - E.T;
+  end;
 end;
 
 { ---- managing ---- }
+
+{ _TIEWM_RESTORE: frame x, y, w, h written at shutdown for maximized and fullscreen windows }
+function TWM.ReadRestore(Win: TWindow; out RX, RY, RW, RH: Integer): Boolean;
+var
+  D: PByte;
+  N: culong;
+begin
+  Result := False;
+  RX := 0; RY := 0; RW := 0; RH := 0;
+  D := GetProp(Win, aRestore, XA_CARDINAL, N);
+  if D = nil then Exit;
+  if N >= 4 then
+  begin
+    RX := LongInt(LongWord(PCULong(D)[0])); RY := LongInt(LongWord(PCULong(D)[1]));
+    RW := LongInt(LongWord(PCULong(D)[2])); RH := LongInt(LongWord(PCULong(D)[3]));
+    Result := (RW > 0) and (RH > 0) and (RW < 32768) and (RH < 32768) and (Abs(RX) < 32768) and (Abs(RY) < 32768);
+  end;
+  XFree(D);
+end;
 
 procedure TWM.Manage(Win: TWindow; Startup: Boolean);
 var
@@ -1581,7 +1681,10 @@ var
   C: TClient;
   E: TExt;
   RuleTb: Boolean;
-  StickyInit, FullInit: Boolean;
+  StickyInit, FullInit, MaxInit, ShadeInit: Boolean;
+  AX, AY, AW, AH: Integer;
+  Restored: Boolean;
+  RX, RY, RW, RH: Integer;
   Sz: TXSizeHints;
   Supplied: clong;
   HasPos: Boolean;
@@ -1626,7 +1729,9 @@ begin
   ReadClass(C);
   { adopting a window a previous WM had minimized, or an app that asks to start minimized }
   if Startup then C.StartIconic := (Atr.map_state = IsUnmapped) and (WmStateOf(Win) = IconicState);
-  ReadStates(C, StickyInit, FullInit);
+  ReadStates(C, StickyInit, FullInit, MaxInit, ShadeInit);
+  ReadUserTime(C);
+  ReadFsMonitors(C);
   ReadIcon(C);
   C.Decorated := WantsDecorations(Win) and not WindowTypeIs(Win, aTypeSplash);
   { a rule from the config file (matched by WM_CLASS) beats the app's own hints }
@@ -1659,6 +1764,39 @@ begin
   end
   else
     Place(C, HasPos, Atr.x, Atr.y);
+  { where a window we left maximized or fullscreen at shutdown came from }
+  Restored := Startup and ReadRestore(Win, RX, RY, RW, RH);
+  XDeleteProperty(FDpy, Win, aRestore);
+  if MaxInit then
+  begin
+    { sized before the frame exists, so the window appears maximized and not first at its own size }
+    WorkAreaOf(MonitorOf(C), AX, AY, AW, AH);
+    C.SaveX := C.X; C.SaveY := C.Y; C.SaveW := C.W; C.SaveH := C.H;
+    if Startup then
+    begin
+      { left maximized by a previous window manager: where it was before is unknown }
+      C.SaveW := AW * 3 div 4; C.SaveH := AH * 3 div 4;
+      C.SaveX := AX + (AW - C.SaveW) div 2; C.SaveY := AY + (AH - C.SaveH) div 2;
+    end;
+    if Restored then
+    begin
+      C.SaveX := RX; C.SaveY := RY; C.SaveW := RW; C.SaveH := RH;
+    end;
+    C.Maximized := True;
+    E := Ext(C);   { a window without a titlebar loses its thin border while maximized }
+    C.X := AX; C.Y := AY; C.W := AW; C.H := AH;
+    CW := AW - E.L - E.R;
+    CH := AH - E.T - E.B;
+  end;
+  if FullInit and (not MaxInit) and Restored then
+  begin
+    { start from the old place, so that is what leaving fullscreen returns to }
+    C.X := RX; C.Y := RY; C.W := RW; C.H := RH;
+    CW := RW - E.L - E.R;
+    CH := RH - E.T - E.B;
+    if CW < 1 then CW := 1;
+    if CH < 1 then CH := 1;
+  end;
   C.Frame := XCreateSimpleWindow(FDpy, FRoot, C.X, C.Y, C.W, C.H, 0, 0, 0);
   XSelectInput(FDpy, C.Frame, SubstructureMasks or ButtonPressMask or ButtonReleaseMask or
     PointerMotionMask or ExposureMask or EnterWindowMask or LeaveWindowMask);
@@ -1692,11 +1830,24 @@ begin
   if FullInit and not C.StartIconic then SetFullscreen(C, True)
   else UpdateNetState(C);
   SendConfigure(C);
+  { refused by SetShaded itself for maximized, fullscreen, minimized and titlebar-less windows }
+  if ShadeInit then SetShaded(C, True);
   UpdateClientList;
   Log(Format('managed 0x%x "%s" frame 0x%x at %d,%d %dx%d%s%s', [Win, C.Name, C.Frame, C.X, C.Y, C.W, C.H,
     IfThen(C.Decorated, '', ' (no decorations)'), IfThen(C.StartIconic, ' (minimized)', '')]));
-  if (not Startup) and OnDesk(C) and (not C.StartIconic) then FocusClient(C, CurrentTime);
-  if C.Above or C.Below then Restack;
+  if (not Startup) and OnDesk(C) and (not C.StartIconic) then
+  begin
+    if MayTakeFocus(C) then FocusClient(C, CurrentTime)
+    else if FCfg.PreventFocusStealing and C.HasUserTime and (C.UserTime <> 0) and (FFocused <> nil) then
+    begin
+      { refused: the window in use stays on top, the new one asks for attention }
+      RaiseClient(FFocused);
+      ExtraSet(C, aDemandsAttn, True);
+      UpdateNetState(C);
+    end;
+  end;
+  Restack;      { a new frame starts on top of everything; the panel and other layers go back above it }
+  FHadCover := AnyFullscreen;
 end;
 
 procedure TWM.Unmanage(C: TClient; Destroyed: Boolean);
@@ -1705,7 +1856,7 @@ var
   Par: TClient;
   WasFull: Boolean;
 begin
-  WasFull := C.Fullscreen;
+  WasFull := Covers(C);
   E := Ext(C);
   Par := FindClient(C.Transient);
   if FMenuClient = C then
@@ -1741,6 +1892,8 @@ begin
     else FocusNext(nil);
   end;
   C.Icon.Free;
+  C.Thumb.Free;
+  C.MiniPic.Free;
   C.Free;
   UpdateClientList;
   if WasFull then Restack else RestackFullscreen;
@@ -1938,7 +2091,7 @@ end;
 
 { _NET_WM_ICON: a list of icons, each width, height, then width*height ARGB pixels. The
   smallest one that is at least IconSize wide is used, else the biggest. }
-procedure TWM.ReadIcon(C: TClient);
+procedure TWM.ReadNetIcon(C: TClient);
 var
   ActType: TAtom;
   ActFmt: cint;
@@ -1985,6 +2138,35 @@ begin
   finally
     XFree(Data);
   end;
+end;
+
+{ scales an image to the menu button's icon size (and frees it) }
+function TWM.ScaleImg(Img: TImg): TImg;
+var
+  Px: array of culong;
+  I: Integer;
+begin
+  Result := nil;
+  if Img = nil then Exit;
+  SetLength(Px, Img.W * Img.H);
+  for I := 0 to High(Px) do Px[I] := Img.Raw[I];
+  Result := ScaleIcon(@Px[0], Img.W, Img.H, FIconSize);
+  Img.Free;
+end;
+
+{ The window's icon: _NET_WM_ICON, else what its WM_HINTS offers, else the installed application's
+  icon by WM_CLASS. Nil leaves the generic glyph. }
+procedure TWM.ReadIcon(C: TClient);
+var
+  F: string;
+begin
+  ReadNetIcon(C);
+  C.NetIcon := C.Icon <> nil;
+  if C.Icon <> nil then Exit;
+  C.Icon := ScaleImg(WmHintsIcon(FDpy, C.Win));
+  if C.Icon <> nil then Exit;
+  F := AppIconFile(C.ResName, C.ResClass, FIconSize);
+  if F <> '' then C.Icon := ScaleImg(LoadIconFile(F, FIconSize));
 end;
 
 procedure TWM.ReadClass(C: TClient);
@@ -2207,6 +2389,11 @@ begin
     T := TClient(FClients[I]);
     if (T <> C) and (T.Transient = C.Win) then Iconify(T);
   end;
+  if ThumbsPossible then
+  begin
+    FreeAndNil(C.MiniPic);
+    C.MiniPic := GrabThumb(C);      { while there still is something to see }
+  end;
   C.Iconic := True;
   if (XGetWindowAttributes(FDpy, C.Win, @Atr) <> 0) and (Atr.map_state <> IsUnmapped) then
   begin
@@ -2239,6 +2426,118 @@ begin
   end;
 end;
 
+{ ---- _NET_WM_FULLSCREEN_MONITORS ---- }
+
+function TWM.FsMonitorsValid(const M: array of Integer): Boolean;
+var
+  I, K: Integer;
+  Found: Boolean;
+begin
+  for I := 0 to 3 do
+  begin
+    Found := False;
+    for K := 0 to High(FMon) do
+      if FMon[K].Index = M[I] then Found := True;
+    if not Found then Exit(False);
+  end;
+  Result := True;
+end;
+
+procedure TWM.ReadFsMonitors(C: TClient);
+var
+  D: PByte;
+  N: culong;
+  I: Integer;
+begin
+  C.HasFsMon := False;
+  D := GetProp(C.Win, aFsMonitors, XA_CARDINAL, N);
+  if D = nil then Exit;
+  if N >= 4 then
+  begin
+    for I := 0 to 3 do C.FsMon[I] := Integer(PCULong(D)[I]);
+    C.HasFsMon := True;
+  end;
+  XFree(D);
+end;
+
+{ where the window goes when fullscreen: the monitors it named for its top, bottom, left and right edge,
+  else the monitor it is on }
+procedure TWM.FullscreenRect(C: TClient; out AX, AY, AW, AH: Integer);
+var
+  Mn, K, Top, Bottom, Left, Right: Integer;
+begin
+  Mn := MonitorOf(C);
+  if C.HasFsMon and FsMonitorsValid(C.FsMon) then
+  begin
+    Top := 0; Bottom := 0; Left := 0; Right := 0;
+    for K := 0 to High(FMon) do
+    begin
+      if FMon[K].Index = C.FsMon[0] then Top := FMon[K].Y;
+      if FMon[K].Index = C.FsMon[1] then Bottom := FMon[K].Y + FMon[K].H;
+      if FMon[K].Index = C.FsMon[2] then Left := FMon[K].X;
+      if FMon[K].Index = C.FsMon[3] then Right := FMon[K].X + FMon[K].W;
+    end;
+    if (Right > Left) and (Bottom > Top) then
+    begin
+      AX := Left; AY := Top; AW := Right - Left; AH := Bottom - Top;
+      Exit;
+    end;
+  end;
+  AX := FMon[Mn].X; AY := FMon[Mn].Y; AW := FMon[Mn].W; AH := FMon[Mn].H;
+end;
+
+{ puts a window that is already fullscreen where it belongs now }
+procedure TWM.FitFullscreen(C: TClient);
+begin
+  FullscreenRect(C, C.X, C.Y, C.W, C.H);
+  XMoveResizeWindow(FDpy, C.Frame, C.X, C.Y, C.W, C.H);
+  XMoveResizeWindow(FDpy, C.Win, 0, 0, C.W, C.H);
+  SendConfigure(C);
+end;
+
+{ ---- _NET_WM_USER_TIME ---- }
+
+procedure TWM.ReadUserTime(C: TClient);
+var
+  D: PByte;
+  N: culong;
+  Src: TWindow;
+begin
+  C.TimeWin := 0;
+  D := GetProp(C.Win, aUserTimeWin, XA_WINDOW, N);
+  if D <> nil then
+  begin
+    if N >= 1 then C.TimeWin := PCULong(D)[0];
+    XFree(D);
+  end;
+  if (C.TimeWin <> 0) and (C.TimeWin <> C.Win) then
+    XSelectInput(FDpy, C.TimeWin, PropertyChangeMask)
+  else
+    C.TimeWin := 0;
+  if C.TimeWin <> 0 then Src := C.TimeWin else Src := C.Win;
+  C.HasUserTime := False;
+  D := GetProp(Src, aUserTime, XA_CARDINAL, N);
+  if D <> nil then
+  begin
+    if N >= 1 then
+    begin
+      C.UserTime := PCULong(D)[0];
+      C.HasUserTime := True;
+    end;
+    XFree(D);
+  end;
+end;
+
+{ May this newly mapped window take the focus? A user time of 0 asks for none (EWMH). With
+  prevent_focus_stealing, one whose time is older than the focused window's does not either, unless
+  it is that window's own dialog. X times wrap, hence the unsigned difference. }
+function TWM.MayTakeFocus(C: TClient): Boolean;
+begin
+  if C.HasUserTime and (C.UserTime = 0) then Exit(False);
+  Result := not (FCfg.PreventFocusStealing and C.HasUserTime and (FFocused <> nil) and FFocused.HasUserTime and
+    (LongWord(C.UserTime - FFocused.UserTime) > $7FFFFFFF) and not BelongsTo(C, FFocused));
+end;
+
 procedure TWM.SetFullscreen(C: TClient; On: Boolean);
 var
   M: TThemeMetrics;
@@ -2254,9 +2553,8 @@ begin
     begin
       C.SaveX := C.X; C.SaveY := C.Y; C.SaveW := C.W; C.SaveH := C.H;
     end;
-    Mn := MonitorOf(C);      { fullscreen fills the monitor the window is on }
+    FullscreenRect(C, C.X, C.Y, C.W, C.H);
     C.Fullscreen := True;
-    C.X := FMon[Mn].X; C.Y := FMon[Mn].Y; C.W := FMon[Mn].W; C.H := FMon[Mn].H;
     XMoveResizeWindow(FDpy, C.Frame, C.X, C.Y, C.W, C.H);
     XMoveResizeWindow(FDpy, C.Win, 0, 0, C.W, C.H);
     XShapeCombineMask(FDpy, C.Frame, ShapeBounding, 0, 0, None, ShapeSet);   { no shape: plain rectangle }
@@ -2265,7 +2563,9 @@ begin
   end
   else
   begin
-    Mn := MonitorOf(C);
+    { a window spanning monitors goes back to the one it was saved on }
+    if C.HasFsMon then Mn := MonitorAt(C.SaveX + C.SaveW div 2, C.SaveY + C.SaveH div 2)
+    else Mn := MonitorOf(C);
     C.Fullscreen := False;
     if C.Maximized then
     begin
@@ -2458,6 +2758,13 @@ begin
   { while the modifier stays down we own the keyboard, so key repeats and the release reach us }
   if XGrabKeyboard(FDpy, FRoot, 0, GrabModeAsync, GrabModeAsync, ATime) = GrabSuccess then
     FCycling := True;
+  FCycleThumbs := FCycling and ThumbsPossible;
+  if FCycleThumbs then
+    for I := 0 to FCycleList.Count - 1 do
+    begin
+      FreeAndNil(TClient(FCycleList[I]).Thumb);
+      TClient(FCycleList[I]).Thumb := GrabThumb(TClient(FCycleList[I]));
+    end;
   StepCycle(Dir);
   if FCycling then
   begin
@@ -2492,10 +2799,14 @@ var
   Pm: TPixmap;
   GC: TGC;
   Pal: TThemePalette;
-  Attr: TXSetWindowAttributes;
   Txt: string;
   Col: LongWord;
 begin
+  if FCycleThumbs then
+  begin
+    DrawCycleThumbs;
+    Exit;
+  end;
   Pal := FCfg.Palette;
   Rows := FCycleList.Count;
   if Rows > MaxRows then Rows := MaxRows;
@@ -2518,14 +2829,7 @@ begin
   H := Rows * RowH + 2;
   X := AX + (AW - W) div 2;
   Y := AY + (AH - H) div 2;
-  if FCycleWin = 0 then
-  begin
-    FCycleWin := XCreateSimpleWindow(FDpy, FRoot, X, Y, W, H, 0, 0, 0);
-    Attr.override_redirect := 1;
-    XChangeWindowAttributes(FDpy, FCycleWin, CWOverrideRedirect, @Attr);
-  end
-  else
-    XMoveResizeWindow(FDpy, FCycleWin, X, Y, W, H);
+  ShowCycleWindow(X, Y, W, H);
   Pm := XCreatePixmap(FDpy, FRoot, W, H, DefaultDepth(FDpy, FScr));
   GC := XCreateGC(FDpy, Pm, 0, nil);
   XSetForeground(FDpy, GC, Pal.Color1[wsActive] and $FFFFFF);            { 1 px border }
@@ -2556,6 +2860,166 @@ begin
   XClearWindow(FDpy, FCycleWin);
 end;
 
+procedure TWM.ShowCycleWindow(X, Y, W, H: Integer);
+var
+  Attr: TXSetWindowAttributes;
+begin
+  if FCycleWin = 0 then
+  begin
+    FCycleWin := XCreateSimpleWindow(FDpy, FRoot, X, Y, W, H, 0, 0, 0);
+    Attr.override_redirect := 1;
+    XChangeWindowAttributes(FDpy, FCycleWin, CWOverrideRedirect, @Attr);
+  end
+  else
+    XMoveResizeWindow(FDpy, FCycleWin, X, Y, W, H);
+end;
+
+{ ---- Alt+Tab thumbnails ---- }
+
+const
+  ThumbW = 232;
+  ThumbH = 140;
+
+{ Window pictures exist only while a compositor keeps the windows redirected off screen. }
+function TWM.ThumbsPossible: Boolean;
+begin
+  Result := FCfg.AltTabThumbnails and
+    (XGetSelectionOwner(FDpy, XInternAtom(FDpy, PChar('_NET_WM_CM_S' + IntToStr(FScr)), 0)) <> 0) and LoadComposite;
+end;
+
+{ a scaled-down picture of the frame, nil if there is none (minimized, not redirected...) }
+function TWM.GrabThumb(C: TClient): TImg;
+const
+  Taps = 3;     { samples per axis averaged into each small pixel }
+var
+  Pm: TPixmap;
+  Root: TWindow;
+  GX, GY: cint;
+  W, H, Border, Depth: cuint;
+  Img: PXImage;
+  TW, TH, X, Y, I, J, SX, SY, R, G, B: Integer;
+  P: LongWord;
+begin
+  Result := nil;
+  if C.Iconic or not VisibleNow(C) then Exit;
+  Pm := XCompositeNameWindowPixmap(FDpy, C.Frame);
+  if Pm = 0 then Exit;
+  if (XGetGeometry(FDpy, Pm, @Root, @GX, @GY, @W, @H, @Border, @Depth) <> 0) and (W > 0) and (H > 0) and (Depth >= 24) then
+  begin
+    Img := XGetImage(FDpy, Pm, 0, 0, W, H, culong(-1), ZPixmap);
+    if Img <> nil then
+    begin
+      { fit inside the cell, never enlarge }
+      TW := W; TH := H;
+      if TW > ThumbW then begin TH := TH * ThumbW div TW; TW := ThumbW; end;
+      if TH > ThumbH then begin TW := TW * ThumbH div TH; TH := ThumbH; end;
+      if TW < 1 then TW := 1;
+      if TH < 1 then TH := 1;
+      Result := TImg.Create(TW, TH);
+      for Y := 0 to TH - 1 do
+        for X := 0 to TW - 1 do
+        begin
+          R := 0; G := 0; B := 0;
+          for J := 0 to Taps - 1 do
+            for I := 0 to Taps - 1 do
+            begin
+              SX := Int64(X * Taps + I) * W div (TW * Taps);
+              SY := Int64(Y * Taps + J) * H div (TH * Taps);
+              P := LongWord(XGetPixel(Img, SX, SY));
+              Inc(R, (P shr 16) and 255); Inc(G, (P shr 8) and 255); Inc(B, P and 255);
+            end;
+          Result.SetPx(X, Y, $FF000000 or LongWord(R div (Taps * Taps)) shl 16 or
+            LongWord(G div (Taps * Taps)) shl 8 or LongWord(B div (Taps * Taps)));
+        end;
+      DestroyImg(Img);
+    end;
+  end;
+  XFreePixmap(FDpy, Pm);
+end;
+
+{ a grid of window pictures with their titles; windows without a picture show their icon }
+procedure TWM.DrawCycleThumbs;
+const
+  Pad = 8;
+var
+  I, N, Cols, Rows, First, Count, CellW, CellH, TitleH, W, H, X, Y, CX, CY, Mn, AX, AY, AW, AH: Integer;
+  C: TClient;
+  Pm, TPm: TPixmap;
+  GC: TGC;
+  Pal: TThemePalette;
+  Pic, Icon: TImg;
+  Txt: string;
+  Col: LongWord;
+begin
+  Pal := FCfg.Palette;
+  N := FCycleList.Count;
+  Mn := PointerMonitor;
+  WorkAreaOf(Mn, AX, AY, AW, AH);
+  TitleH := FMenuFont.Ascent + FMenuFont.Descent + 6;
+  CellW := ThumbW + 2 * Pad;
+  CellH := ThumbH + TitleH + 2 * Pad;
+  Cols := (AW * 9 div 10) div CellW;
+  if Cols > N then Cols := N;
+  if Cols < 1 then Cols := 1;
+  Rows := (N + Cols - 1) div Cols;
+  if Rows > (AH * 9 div 10) div CellH then Rows := (AH * 9 div 10) div CellH;
+  if Rows < 1 then Rows := 1;
+  First := (FCycleIdx div Cols - Rows + 1) * Cols;     { keep the selected row visible }
+  if First < 0 then First := 0;
+  Count := N - First;
+  if Count > Cols * Rows then Count := Cols * Rows;
+  W := Cols * CellW + 2;
+  H := Rows * CellH + 2;
+  ShowCycleWindow(AX + (AW - W) div 2, AY + (AH - H) div 2, W, H);
+  Pm := XCreatePixmap(FDpy, FRoot, W, H, DefaultDepth(FDpy, FScr));
+  GC := XCreateGC(FDpy, Pm, 0, nil);
+  XSetForeground(FDpy, GC, Pal.Color1[wsActive] and $FFFFFF);
+  XFillRectangle(FDpy, Pm, GC, 0, 0, W, H);
+  XSetForeground(FDpy, GC, Pal.Color2[wsActive] and $FFFFFF);
+  XFillRectangle(FDpy, Pm, GC, 1, 1, W - 2, H - 2);
+  for I := 0 to Count - 1 do
+  begin
+    C := TClient(FCycleList[First + I]);
+    CX := 1 + (I mod Cols) * CellW;
+    CY := 1 + (I div Cols) * CellH;
+    Col := Pal.Text2Color[wsActive] and $FFFFFF;
+    if C.Iconic then Col := Pal.TextColor[wsInactive] and $FFFFFF;
+    if First + I = FCycleIdx then
+    begin
+      XSetForeground(FDpy, GC, Pal.Color1[wsActive] and $FFFFFF);
+      XFillRectangle(FDpy, Pm, GC, CX, CY, CellW, CellH);
+      Col := Pal.TextColor[wsActive] and $FFFFFF;
+    end;
+    Pic := C.Thumb;
+    if Pic = nil then Pic := C.MiniPic;
+    Icon := nil;
+    if Pic = nil then
+    begin
+      if C.Icon <> nil then Icon := C.Icon else Icon := FGenericIcon;
+      Pic := TImg.Create(Icon.W, Icon.H);
+      if First + I = FCycleIdx then Pic.Clear($FF000000 or (Pal.Color1[wsActive] and $FFFFFF))
+      else Pic.Clear($FF000000 or (Pal.Color2[wsActive] and $FFFFFF));
+      Pic.Blend(Icon, 0, 0);
+    end;
+    TPm := ImgToPixmap(FDpy, FRoot, DefaultVisual(FDpy, FScr), DefaultDepth(FDpy, FScr), Pic);
+    X := CX + (CellW - Pic.W) div 2;
+    Y := CY + Pad + (ThumbH - Pic.H) div 2;
+    XCopyArea(FDpy, TPm, Pm, GC, 0, 0, Pic.W, Pic.H, X, Y);
+    XFreePixmap(FDpy, TPm);
+    if Icon <> nil then Pic.Free;
+    Txt := C.Name;
+    if C.Iconic then Txt := Txt + '  (minimized)';
+    Txt := FMenuFont.Fit(Txt, ThumbW);
+    FMenuFont.Draw(Pm, DefaultVisual(FDpy, FScr), DefaultColormap(FDpy, FScr),
+      CX + (CellW - FMenuFont.Width(Txt)) div 2, CY + Pad + ThumbH + 3 + FMenuFont.Ascent, Txt, Col, smNone, 0);
+  end;
+  XFreeGC(FDpy, GC);
+  XSetWindowBackgroundPixmap(FDpy, FCycleWin, Pm);
+  XFreePixmap(FDpy, Pm);
+  XMapRaised(FDpy, FCycleWin);
+  XClearWindow(FDpy, FCycleWin);
+end;
+
 procedure TWM.HideCycleList;
 begin
   if FCycleWin <> 0 then
@@ -2566,8 +3030,11 @@ begin
 end;
 
 procedure TWM.EndCycle;
+var
+  I: Integer;
 begin
   HideCycleList;
+  for I := 0 to FClients.Count - 1 do FreeAndNil(TClient(FClients[I]).Thumb);
   if FCycling then XUngrabKeyboard(FDpy, CurrentTime);
   FCycling := False;
   FCycleList.Clear;
@@ -3178,6 +3645,7 @@ var
   Want: Boolean;
   K: Integer;
   A: TAtom;
+  Act4: array[0..3] of Integer;
 begin
   if Ev.message_type = aCompCube then
   begin
@@ -3222,6 +3690,21 @@ begin
     OnMoveResize(C, Ev)
   else if Ev.message_type = aMoveResizeWin then
     OnMoveResizeWindow(C, Ev)
+  else if Ev.message_type = aFsMonitors then
+  begin
+    for K := 0 to 3 do Act4[K] := Integer(Ev.data.l[K]);
+    if FsMonitorsValid(Act4) then
+    begin
+      C.FsMon := Act4;
+      C.HasFsMon := True;
+      SetCards(C.Win, aFsMonitors, [culong(Act4[0]), culong(Act4[1]), culong(Act4[2]), culong(Act4[3])]);
+      if C.Fullscreen then
+      begin
+        FitFullscreen(C);
+        Restack;
+      end;
+    end;
+  end
   else if Ev.message_type = aWmDesktop then
   begin
     if culong(Ev.data.l[0]) = $FFFFFFFF then MoveToDesktop(C, -1)
@@ -3348,6 +3831,15 @@ begin
       Exit;
     end;
   C := FindClient(Ev.window);
+  if (Ev.atom = aUserTime) or (Ev.atom = aUserTimeWin) then
+  begin
+    { the time may live on a helper window of the app's }
+    if C = nil then
+      for I := 0 to FClients.Count - 1 do
+        if TClient(FClients[I]).TimeWin = Ev.window then C := TClient(FClients[I]);
+    if C <> nil then ReadUserTime(C);
+    Exit;
+  end;
   if C = nil then Exit;
   if (Ev.atom = aNetWmName) or (Ev.atom = XA_WM_NAME) then
   begin
@@ -3365,7 +3857,14 @@ begin
   end
   else if (Ev.atom = XA_WM_NORMAL_HINTS) or (Ev.atom = XA_WM_HINTS) or (Ev.atom = aProtocols) or
           (Ev.atom = XA_WM_TRANSIENT_FOR) then
+  begin
     ReadHints(C);
+    if (Ev.atom = XA_WM_HINTS) and not C.NetIcon then
+    begin
+      ReadIcon(C);      { the icon may be the one in WM_HINTS }
+      if C.Decorated then Repaint(C, True);
+    end;
+  end;
 end;
 
 { Moves a window to the monitor on its right (Dir = 1) or left, keeping its place relative to the
@@ -3462,12 +3961,7 @@ begin
     C := TClient(FClients[I]);
     Mn := MonitorOf(C);
     if C.Fullscreen then
-    begin
-      C.X := FMon[Mn].X; C.Y := FMon[Mn].Y; C.W := FMon[Mn].W; C.H := FMon[Mn].H;
-      XMoveResizeWindow(FDpy, C.Frame, C.X, C.Y, C.W, C.H);
-      XMoveResizeWindow(FDpy, C.Win, 0, 0, C.W, C.H);
-      SendConfigure(C);
-    end
+      FitFullscreen(C)
     else if C.Maximized then
     begin
       WorkAreaOf(Mn, AX, AY, AW, AH);
@@ -3588,7 +4082,12 @@ begin
     XRemoveFromSaveSet(FDpy, C.Win);
     XMapWindow(FDpy, C.Win);
     XDeleteProperty(FDpy, C.Win, aFrameExtents);
-    XDeleteProperty(FDpy, C.Win, aNetWmState);
+    { the states stay on the window for the next tiewm (or other WM) to pick up; it is no longer minimized }
+    C.Iconic := False;
+    UpdateNetState(C);
+    if C.Maximized or C.Fullscreen then
+      SetCards(C.Win, aRestore, [culong(LongWord(C.SaveX)), culong(LongWord(C.SaveY)), culong(LongWord(C.SaveW)),
+        culong(LongWord(C.SaveH))]);
     XDestroyWindow(FDpy, C.Frame);
   end;
   XDeleteProperty(FDpy, FRoot, aActive);

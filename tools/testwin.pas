@@ -20,6 +20,11 @@ program testwin;
             [-Q seconds]              set the WM_HINTS urgency bit after N seconds
             [-a minx:miny,maxx:maxy]  aspect-ratio hints (width:height)
             [-L self|0xID]            set WM_CLIENT_LEADER (self = this window)
+            [-N time[,h]]             set _NET_WM_USER_TIME (,h = on a helper window named by _NET_WM_USER_TIME_WINDOW)
+            [-O t,b,l,r]              set _NET_WM_FULLSCREEN_MONITORS before mapping
+            [-o t,b,l,r,seconds]      ask for it by client message later
+            [-B left,right,height]    bottom strut of that height over x left..right (use with -y dock)
+            [-K rrggbb]               an icon only as WM_HINTS icon_pixmap (16x16)
             [-H]                      hung app: ignores WM_DELETE_WINDOW and never answers _NET_WM_PING
             [-X]                      before mapping, send _NET_REQUEST_FRAME_EXTENTS and report the reply
             [-R dir]                  on a button press send _NET_WM_MOVERESIZE with that direction (0-11)
@@ -30,6 +35,20 @@ program testwin;
 
 uses
   SysUtils, Classes, BaseUnix, ctypes, x, xlib, xutil, xatom;
+
+{ the Nth (0-based) comma-separated field }
+function Field(S: string; N: Integer): string;
+var
+  P: Integer;
+begin
+  repeat
+    P := Pos(',', S);
+    if P = 0 then P := Length(S) + 1;
+    Result := Copy(S, 1, P - 1);
+    Delete(S, 1, P);
+    Dec(N);
+  until N < 0;
+end;
 
 function ReadHostFile: string;
 var
@@ -61,6 +80,13 @@ var
   Prop: TXTextProperty;
   UrgentAfter: Integer;
   LeaderSpec: string;
+  UserSpec, FsSpec, FsLater, StrutSpec, PixSpec: string;
+  FsSent: Boolean;
+  K: Integer;
+  Helper: TWindow;
+  HelperVal: array[0..11] of culong;
+  Pm: TPixmap;
+  PGc: TGC;
   ALeader: TAtom;
   LeaderWin: TWindow;
   UrgentDone: Boolean;
@@ -177,7 +203,7 @@ begin
   MotifMode := ''; MotifLater := ''; MotifAfter := 0; MotifChanged := False;
   ClassInst := ''; ClassName := '';
   StateSpec := ''; HintState := ''; UnmappedMode := ''; IconSpec := ''; IconLater := ''; IconAfter := 0; IconChanged := False;
-  MoveResizeDir := -1; Gravity := 10; AskExtents := False; Hang := False; UrgentAfter := -1; LeaderSpec := ''; UrgentDone := False; AspSpec := '';
+  MoveResizeDir := -1; Gravity := 10; AskExtents := False; Hang := False; UrgentAfter := -1; LeaderSpec := ''; UserSpec := ''; FsSpec := ''; FsLater := ''; StrutSpec := ''; PixSpec := ''; FsSent := False; UrgentDone := False; AspSpec := '';
   I := 1;
   while I <= ParamCount do
   begin
@@ -211,6 +237,11 @@ begin
       else if Opt = '-G' then Gravity := StrToInt(S)
       else if Opt = '-Q' then UrgentAfter := StrToInt(S)
       else if Opt = '-L' then LeaderSpec := S
+      else if Opt = '-N' then UserSpec := S
+      else if Opt = '-O' then FsSpec := S
+      else if Opt = '-o' then FsLater := S
+      else if Opt = '-B' then StrutSpec := S
+      else if Opt = '-K' then PixSpec := S
       else if Opt = '-a' then AspSpec := S
       else if Opt = '-I' then IconSpec := S
       else if Opt = '-J' then
@@ -307,6 +338,42 @@ begin
     WmHints.initial_state := IconicState;
     XSetWMHints(Dpy, Win, @WmHints);
   end;
+  if UserSpec <> '' then
+  begin
+    Helper := Win;
+    if Pos(',h', UserSpec) > 0 then
+    begin
+      Helper := XCreateSimpleWindow(Dpy, DefaultRootWindow(Dpy), -20, -20, 1, 1, 0, 0, 0);
+      HelperVal[0] := Helper;
+      XChangeProperty(Dpy, Win, XInternAtom(Dpy, '_NET_WM_USER_TIME_WINDOW', 0), XA_WINDOW, 32, PropModeReplace, PByte(@HelperVal[0]), 1);
+    end;
+    HelperVal[0] := StrToQWord(Field(UserSpec, 0));
+    XChangeProperty(Dpy, Helper, XInternAtom(Dpy, '_NET_WM_USER_TIME', 0), XA_CARDINAL, 32, PropModeReplace, PByte(@HelperVal[0]), 1);
+  end;
+  if FsSpec <> '' then
+  begin
+    for K := 0 to 3 do HelperVal[K] := StrToInt(Field(FsSpec, K));
+    XChangeProperty(Dpy, Win, XInternAtom(Dpy, '_NET_WM_FULLSCREEN_MONITORS', 0), XA_CARDINAL, 32, PropModeReplace, PByte(@HelperVal[0]), 4);
+  end;
+  if StrutSpec <> '' then
+  begin
+    for K := 0 to 11 do HelperVal[K] := 0;
+    HelperVal[3] := StrToInt(Field(StrutSpec, 2));
+    HelperVal[10] := StrToInt(Field(StrutSpec, 0));
+    HelperVal[11] := StrToInt(Field(StrutSpec, 1));
+    XChangeProperty(Dpy, Win, XInternAtom(Dpy, '_NET_WM_STRUT_PARTIAL', 0), XA_CARDINAL, 32, PropModeReplace, PByte(@HelperVal[0]), 12);
+  end;
+  if PixSpec <> '' then
+  begin
+    Pm := XCreatePixmap(Dpy, DefaultRootWindow(Dpy), 16, 16, DefaultDepth(Dpy, DefaultScreen(Dpy)));
+    PGc := XCreateGC(Dpy, Pm, 0, nil);
+    XSetForeground(Dpy, PGc, StrToInt('$' + PixSpec));
+    XFillRectangle(Dpy, Pm, PGc, 0, 0, 16, 16);
+    FillChar(WmHints, SizeOf(WmHints), 0);
+    WmHints.flags := IconPixmapHint;
+    WmHints.icon_pixmap := Pm;
+    XSetWMHints(Dpy, Win, @WmHints);
+  end;
   if AskExtents then
   begin
     FillChar(Msg, SizeOf(Msg), 0);
@@ -353,6 +420,19 @@ begin
       XFlush(Dpy);
       Changed := True;
       Say('title changed to ' + NewTitle);
+    end;
+    if (FsLater <> '') and (not FsSent) and (Now_ - T0 >= StrToInt(Field(FsLater, 4))) then
+    begin
+      FillChar(Msg, SizeOf(Msg), 0);
+      Msg._type := ClientMessage;
+      Msg.xclient.window := Win;
+      Msg.xclient.message_type := XInternAtom(Dpy, '_NET_WM_FULLSCREEN_MONITORS', 0);
+      Msg.xclient.format := 32;
+      for K := 0 to 3 do Msg.xclient.data.l[K] := StrToInt(Field(FsLater, K));
+      XSendEvent(Dpy, DefaultRootWindow(Dpy), 0, SubstructureRedirectMask or SubstructureNotifyMask, @Msg);
+      XFlush(Dpy);
+      FsSent := True;
+      Say('fullscreen monitors asked');
     end;
     if (UrgentAfter >= 0) and (not UrgentDone) and (Now_ - T0 >= UrgentAfter) then
     begin

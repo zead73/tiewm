@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.0 (2026-11-29)
+
+- **Window states survive a restart** of tiewm (maximized, fullscreen, shaded, above...), restore geometry included.
+- **Borderless screen-sized windows** (many games) cover the panel like fullscreen ones.
+- A newly opened window no longer lands above the panel until the next restack.
+- **SVG application icons** (librsvg, optional) and **thumbnails of minimized windows** in Alt+Tab.
+- **Alt+Tab thumbnails** when a compositor is running (`alt_tab_thumbnails`); the list otherwise.
+- **Icons for windows without `_NET_WM_ICON`**: the `WM_HINTS` pixmap, else the application's PNG / XPM icon by `WM_CLASS`.
+- **`_NET_WM_USER_TIME`**: a time of 0 opens without focus; optional `prevent_focus_stealing`.
+- **Fullscreen across monitors** (`_NET_WM_FULLSCREEN_MONITORS`) and **per-monitor work areas for GTK** (`_GTK_WORKAREAS`).
+- Theme XPMs understand a few more colour names (cyan, magenta, yellow, grey levels).
+- **Windows that ask to open maximized or shaded now do.** tiewm ignored `_NET_WM_STATE_MAXIMIZED_*` and `_NET_WM_STATE_SHADED`
+  set before mapping. A maximized window now appears maximized straight away, remembers the size and place it asked for, and
+  returns to maximized after fullscreen. A window another window manager left maximized is adopted as maximized. Scenario
+  section 50.
+
 ## 0.6.2 (2026-11-28)
 
 - **The panel comes back over a fullscreen window that is not in use.** Any fullscreen window, even on another workspace,

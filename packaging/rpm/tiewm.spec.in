@@ -12,6 +12,8 @@ BuildRequires:  libXft-devel
 BuildRequires:  libXext-devel
 BuildRequires:  libXrandr-devel
 Recommends:     xfwm4
+Recommends:     librsvg2
+Recommends:     libXcomposite
 Suggests:       picom
 # Free Pascal produces no debug information rpm can split off
 %global debug_package %{nil}

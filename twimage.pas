@@ -264,6 +264,15 @@ begin
   else if L = 'red' then C := $FFFF0000
   else if L = 'green' then C := $FF00FF00
   else if L = 'blue' then C := $FF0000FF
+  else if L = 'cyan' then C := $FF00FFFF
+  else if L = 'magenta' then C := $FFFF00FF
+  else if L = 'yellow' then C := $FFFFFF00
+  else if L = 'orange' then C := $FFFFA500
+  else if L = 'grey' then C := $FFBEBEBE
+  { gray0 .. gray100 / grey0 .. grey100, common in application icons }
+  else if ((Copy(L, 1, 4) = 'gray') or (Copy(L, 1, 4) = 'grey')) and (StrToIntDef(Copy(L, 5, 3), -1) >= 0) and
+          (StrToIntDef(Copy(L, 5, 3), -1) <= 100) then
+    C := $FF000000 or LongWord((StrToInt(Copy(L, 5, 3)) * 255 + 50) div 100) * $010101
   else Result := False;
 end;
 

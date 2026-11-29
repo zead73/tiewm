@@ -4,7 +4,7 @@ A floating X11 window manager written in Free Pascal (FPC 3.2.2, plain Xlib, no 
 can replace xfwm4 under LXQt; a separate compositor (picom, or [tiecomp](https://github.com/zead73/tiecomp)) does the compositing, so the WM only has to manage windows and draw frames.
 The point of the project is learning and showing what Pascal can do.
 
-Status (tiewm 0.6.2): in daily use as the author's window manager, on two monitors. 372 scenario checks pass against a
+Status (tiewm 0.7.0): in daily use as the author's window manager, on two monitors. 424 scenario checks pass against a
 scratch X server, and all seven installed xfwm4 themes match real xfwm4 pixel for pixel.
 
 - [Install](#install)
@@ -25,9 +25,9 @@ Download the package for your distribution from the [Releases page](https://gith
 
 | Distribution | Install |
 |---|---|
-| Debian 12+ / Ubuntu (amd64) | `sudo apt install ./tiewm_0.6.2_amd64.deb` |
-| Fedora, RHEL / AlmaLinux / Rocky 9+ (x86_64) | `sudo dnf install ./tiewm-0.6.2-1.el9.x86_64.rpm` |
-| Arch Linux (x86_64) | `sudo pacman -U tiewm-0.6.2-1-x86_64.pkg.tar.zst` |
+| Debian 12+ / Ubuntu (amd64) | `sudo apt install ./tiewm_0.7.0_amd64.deb` |
+| Fedora, RHEL / AlmaLinux / Rocky 9+ (x86_64) | `sudo dnf install ./tiewm-0.7.0-1.el9.x86_64.rpm` |
+| Arch Linux (x86_64) | `sudo pacman -U tiewm-0.7.0-1-x86_64.pkg.tar.zst` |
 
 Any other Linux: install FPC 3.2.2 and the X11 dev packages and build it yourself, see [Building and running](#building-and-running).
 
@@ -57,8 +57,9 @@ Any other Linux: install FPC 3.2.2 and the X11 dev packages and build it yoursel
 - **Remove the titlebar of a window by hand**: "No titlebar" in the window menu. The choice is saved per application (by
   `WM_CLASS`) as a line in the `[windows]` section of the config file; nothing else in the file is touched.
 - **States**: maximize (button, double-click, key, `_NET_WM_STATE`), fullscreen, minimize, shade (rolled up to the titlebar),
-  always on top, always below, on all workspaces, skip taskbar / pager, demands attention. States an app sets at map time
-  are honoured and the ones tiewm does not manage itself are kept, so the panel still hides skip-taskbar windows.
+  always on top, always below, on all workspaces, skip taskbar / pager, demands attention. States an app sets before mapping
+  (fullscreen, maximized, shaded, above, below, sticky, modal) are honoured, so a window can open maximized; the ones tiewm
+  does not manage itself are kept, so the panel still hides skip-taskbar windows.
 - **Minimized windows**: an app that starts minimized stays hidden (WM_STATE Iconic, in the client list, no focus stolen); at
   startup, windows a previous WM left minimized are adopted and stay minimized.
 - **Dialogs**: `WM_TRANSIENT_FOR` windows are centred over their parent, kept above it, minimized with it, and hand the focus
@@ -66,6 +67,14 @@ Any other Linux: install FPC 3.2.2 and the X11 dev packages and build it yoursel
   windows sharing its `WM_CLIENT_LEADER`): focusing the blocked window focuses the dialog instead and clicks on it are swallowed.
 - **Urgency**: the `WM_HINTS` urgency bit shows as `_NET_WM_STATE_DEMANDS_ATTENTION` for the panel and clears when the window
   gets the focus.
+- **Icons**: the menu button shows the window's `_NET_WM_ICON`, else the pixmap in its `WM_HINTS`, else the installed
+  application's icon by `WM_CLASS` (its `.desktop` file, hicolor, pixmaps; PNG, XPM, and SVG where librsvg is installed), else a
+  plain glyph.
+
+- **Restarts**: window states (maximized, fullscreen, shaded, above, below, sticky) stay on the windows when tiewm stops and are
+  taken up again when it starts, including where a maximized or fullscreen window came from.
+- **Borderless games**: a window without a titlebar whose size is exactly a monitor is placed at its corner and covers the
+  panel, like a fullscreen one.
 
 ### Moving, resizing and size hints
 
@@ -84,8 +93,12 @@ Any other Linux: install FPC 3.2.2 and the X11 dev packages and build it yoursel
   focuses the window under the pointer after `focus_delay` ms (default 250), without raising; passing over a window faster than
   the delay does nothing, and the bare desktop keeps the focus.
 - **Alt+Tab** cycles the current workspace's windows in most-recently-used order, minimized ones included, while Alt is held.
-  A list of the windows is drawn in the middle of the pointer's monitor (selected row highlighted, minimized ones dimmed and
-  marked "(minimized)"); no thumbnails.
+  A switcher is drawn in the middle of the pointer's monitor: with a compositor running (picom, tiecomp), a grid of window
+  thumbnails (`alt_tab_thumbnails = false` turns that off); otherwise a list. Minimized windows are dimmed, marked
+  "(minimized)"; one minimized while the compositor was running keeps the thumbnail taken then, else it shows its icon.
+- **New windows and focus**: a window whose `_NET_WM_USER_TIME` is 0 does not take the focus. With
+  `prevent_focus_stealing = true` (off by default) neither does one older than your last input in the focused window: it
+  opens beneath it and asks for attention.
 - **Layers**, bottom to top: desktop window, conky-style docks with `_NET_WM_STATE_BELOW`, below-windows, normal windows,
   above-windows, other docks (the panel). A fullscreen window goes over the panel while it
   (or its dialog) has the focus, or the focus is on another monitor. Re-applied after every raise.
@@ -112,7 +125,9 @@ fills that monitor only; dock struts count for a monitor only where their band r
 so a panel on one monitor does not shrink the other). Plug or unplug a monitor, or change resolution: fullscreen and
 maximized windows refit, and a window left off every monitor is pulled onto the nearest one. RandR sends events for real
 hardware changes but none for client-defined monitors (`xrandr --setmonitor`), so the main loop also polls every 2 seconds.
-Monitors are ordered left to right. `_NET_WORKAREA` is the box around all of them.
+Monitors are ordered left to right. `_NET_WORKAREA` is the box around all of them (that property has no per-monitor form);
+`_GTK_WORKAREAS_D<n>` gives GTK each monitor's own work area. A fullscreen window can span monitors
+(`_NET_WM_FULLSCREEN_MONITORS`).
 
 ### Compatibility (what panels, taskbars and toolkits get)
 
@@ -121,7 +136,8 @@ Monitors are ordered left to right. `_NET_WORKAREA` is the box around all of the
 `_NET_DESKTOP_VIEWPORT`, `_NET_WORKAREA`, `_NET_WM_DESKTOP` (on every client; lxqt-panel's taskbar shows nothing without it),
 `_NET_WM_STATE` and its client messages, `_NET_WM_ALLOWED_ACTIONS` (no resize or maximize for a fixed-size window, no shade
 without a titlebar), `_NET_FRAME_EXTENTS`, `_NET_REQUEST_FRAME_EXTENTS`, `_NET_WM_STRUT(_PARTIAL)`, `_NET_WM_MOVERESIZE`,
-`_NET_MOVERESIZE_WINDOW`, `_NET_WM_PING`, `_NET_WM_ICON`, `_NET_WM_WINDOW_TYPE`, `WM_CHANGE_STATE`, `WM_STATE`, `WM_PROTOCOLS`.
+`_NET_MOVERESIZE_WINDOW`, `_NET_WM_PING`,
+`_NET_WM_USER_TIME(_WINDOW)`, `_NET_WM_FULLSCREEN_MONITORS`, `_GTK_WORKAREAS`, `_NET_WM_ICON`, `_NET_WM_WINDOW_TYPE`, `WM_CHANGE_STATE`, `WM_STATE`, `WM_PROTOCOLS`.
 Clients survive a crash of the WM (save-set), and SIGTERM / SIGINT hand every window back to the root.
 
 ## Default keys and mouse
@@ -153,7 +169,8 @@ display (exit 1 if there are warnings). SIGHUP re-reads the key bindings and the
 settings need a restart.
 
 - **`[general]`**: `theme`, `title_font`, `menu_font`, `title_align`, `button_layout`, `desktops`, `undecorated_border`,
-  `focus_mode`, `focus_delay`, `show_app_icon` (`auto` follows the theme), `font_greyscale`, `font_hinting`, `log_file`,
+  `focus_mode`, `focus_delay`, `prevent_focus_stealing`,
+  `alt_tab_thumbnails`, `show_app_icon` (`auto` follows the theme), `font_greyscale`, `font_hinting`, `log_file`,
   `log_level` (`off|info|debug`).
 - **`[colors]`**: the palette that stands in for the GTK colours xfwm4 reads (active / inactive frame colours, text, border).
   The defaults are the values xfwm4 produces with the Adwaita-dark GTK theme. They cannot be read from GTK without linking
@@ -203,7 +220,8 @@ libXft-devel libXext-devel libXrandr-devel`, on Arch `fpc`.
   **Never `pkill tiewm` in test scripts: the live session runs a process with the same name.**
 - `tools/testwin.pas` is the test client (logs what the WM does to it; options for hints, states, types, gravity, urgency,
   aspect, ping, a hung app, ...); `tools/xdo.pas` sends fake input via XTest; `tools/xgeom.pas` dumps the window tree with
-  root-relative geometry; `tools/monset.pas` defines virtual RandR monitors.
+  root-relative geometry; `tools/monset.pas` defines virtual RandR monitors; `tools/fakecomp.pas`
+  stands in for a compositor (the thumbnail tests need libXcomposite installed).
 - `tools/themecheck.sh [theme ...]` renders the same two windows under **real xfwm4** and under tiewm for every installed
   theme and counts the pixels that differ (see below). xfwm4 runs on a private D-Bus session with a private config folder,
   so your real xfwm4 settings are never touched.
@@ -227,6 +245,9 @@ libXft-devel libXext-devel libXrandr-devel`, on Arch `fpc`.
 | `twxdraw.pas` | title text, frame pixmap and shape mask |
 | `twxft.pas`, `twxshape.pas`, `twxrandr.pas` | own bindings to Xft / fontconfig, the Shape extension and RandR (FPC ships none that fit) |
 | `twmenu.pas` | the popup menu, drawn with Xlib / Xft |
+| `twicons.pas` | icons for windows that set no `_NET_WM_ICON` |
+| `twsvg.pas` | SVG icons through librsvg and cairo, loaded only if present |
+| `twxcomposite.pas` | libXcomposite, loaded only if present, for the thumbnails |
 | `twlog.pas` | the log file |
 
 ## How the theme engine works
@@ -283,10 +304,8 @@ region, and sets `_TIEWM_KEEPS_MAPPED` on the root. It unmaps them again when th
 ## Not done
 
 Skipped on purpose, because xfwm4 here has them off or they are not needed: edge snapping and tiling, window resistance,
-session save / restore (XSMP), focus-stealing prevention, zoom. Not implemented: `_NET_WM_USER_TIME`, a per-monitor
-`_NET_WORKAREA`, `_NET_WM_FULLSCREEN_MONITORS`, an icon-theme lookup for apps that set no `_NET_WM_ICON`, thumbnails in the
-Alt+Tab list. Maximized, shaded and hidden requested in an app's initial `_NET_WM_STATE` are not applied at map
-time (apps ask for those by client message after mapping).
+session save / restore (XSMP), zoom. Not implemented: application icons from the current icon theme (hicolor and pixmaps only). Partial (vertical-only or horizontal-only) maximize is not supported: a window is maximized in
+both directions or not at all.
 
 ## License
 

@@ -63,6 +63,7 @@ type
   TMonitor = record
     X, Y, W, H: Integer;
     Primary: Boolean;
+    Index: Integer;    { position in the server's own list: the number _NET_WM_FULLSCREEN_MONITORS uses }
     Auto: Boolean;     { made up by the server for an output, not defined by a client }
   end;
   TMonitorList = array of TMonitor;
@@ -112,6 +113,7 @@ begin
       if not Result[I].Auto then begin Result[K] := Result[I]; Inc(K); end;
     SetLength(Result, K);
   end;
+  for I := 0 to High(Result) do Result[I].Index := I;
   { left to right, then top to bottom: a stable order for "monitor 1, 2..." }
   for I := 1 to High(Result) do
   begin

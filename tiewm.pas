@@ -20,7 +20,7 @@ uses
   SysUtils, BaseUnix, ctypes, x, xlib, twlog, twconfig, twwm;
 
 const
-  Version = '0.6.2';
+  Version = '0.7.0';
 
 var
   GWm: TWM;
