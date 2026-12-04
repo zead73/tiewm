@@ -4,7 +4,7 @@ A floating X11 window manager written in Free Pascal (FPC 3.2.2, plain Xlib, no 
 can replace xfwm4 under LXQt; a separate compositor (picom, or [tiecomp](https://github.com/zead73/tiecomp)) does the compositing, so the WM only has to manage windows and draw frames.
 The point of the project is learning and showing what Pascal can do.
 
-Status (tiewm 0.7.0): in daily use as the author's window manager, on two monitors. 424 scenario checks pass against a
+Status (tiewm 0.7.1): in daily use as the author's window manager, on two monitors. 433 scenario checks pass against a
 scratch X server, and all seven installed xfwm4 themes match real xfwm4 pixel for pixel.
 
 - [Install](#install)
@@ -25,9 +25,9 @@ Download the package for your distribution from the [Releases page](https://gith
 
 | Distribution | Install |
 |---|---|
-| Debian 12+ / Ubuntu (amd64) | `sudo apt install ./tiewm_0.7.0_amd64.deb` |
-| Fedora, RHEL / AlmaLinux / Rocky 9+ (x86_64) | `sudo dnf install ./tiewm-0.7.0-1.el9.x86_64.rpm` |
-| Arch Linux (x86_64) | `sudo pacman -U tiewm-0.7.0-1-x86_64.pkg.tar.zst` |
+| Debian 12+ / Ubuntu (amd64) | `sudo apt install ./tiewm_0.7.1_amd64.deb` |
+| Fedora, RHEL / AlmaLinux / Rocky 9+ (x86_64) | `sudo dnf install ./tiewm-0.7.1-1.el9.x86_64.rpm` |
+| Arch Linux (x86_64) | `sudo pacman -U tiewm-0.7.1-1-x86_64.pkg.tar.zst` |
 
 Any other Linux: install FPC 3.2.2 and the X11 dev packages and build it yourself, see [Building and running](#building-and-running).
 
@@ -92,7 +92,7 @@ Any other Linux: install FPC 3.2.2 and the X11 dev packages and build it yoursel
 
 ### Focus and stacking
 
-- Click to focus and raise (the click is replayed to the app). Optional **focus follows the mouse**: `focus_mode = follow`
+- Click to focus and raise (the click is replayed to the app; clicks in the focused, uncovered window go straight to it). Optional **focus follows the mouse**: `focus_mode = follow`
   focuses the window under the pointer after `focus_delay` ms (default 250), without raising; passing over a window faster than
   the delay does nothing, and the bare desktop keeps the focus.
 - **Alt+Tab** cycles the current workspace's windows in most-recently-used order, minimized ones included, while Alt is held.

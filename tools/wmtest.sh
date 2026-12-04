@@ -1557,6 +1557,34 @@ O=$(ovr); R=$(magick "$TMP/mini.png" -crop $(field "$O" w)x$(field "$O" h)+$(fie
 kill "$FC" 2>/dev/null; wait "$FC" 2>/dev/null
 stop_clients; stop_wm
 
+stop_clients
+echo "== 59. the focused, uncovered window gets its clicks directly (no grab, no restack)"
+export TIEWM_CONFIG="$TMP/none.conf"; start_wm
+GC="$HERE/grabcheck"
+newwin ga -t "A" -w 300 -h 200 -c 336688 -s 90 -p 100,100; GA=$LAST_ID
+newwin gb -t "B" -w 300 -h 200 -c 886633 -s 90 -p 600,100; GB=$LAST_ID
+sec 0.5
+[ "$($GC $GB)" = "free" ] && [ "$($GC $GA)" = "held" ]; check "only the window in use is left ungrabbed" $?
+[ "$($GC $GB alt)" = "held" ]; check "it keeps the Alt+drag grab" $?
+G=$(absgeom "$GB"); "$XDO" move $(($(field "$G" x)+20)) $(($(field "$G" y)+20)) click 1; sec 0.5
+grep -q 'ButtonPress x=20 y=20' "$TMP/gb.log"; check "it receives its clicks" $?
+"$XDO" move 150 150 click 1; sec 0.5
+[ "$(hexnorm "$(active)")" = "$(hexnorm "$GA")" ] && grep -q ButtonPress "$TMP/ga.log"; check "clicking another window still focuses it and passes the click on" $?
+[ "$($GC $GA)" = "free" ] && [ "$($GC $GB)" = "held" ]; check "and the grab moves with the focus" $?
+G=$(absgeom "$GA"); X0=$(field "$G" x)
+"$XDO" move 150 150 keydown Alt_L down 1 sleep 200 move 200 150 sleep 200 up 1 keyup Alt_L; sec 0.5
+G=$(absgeom "$GA"); [ "$(field "$G" x)" -eq $((X0+50)) ]; RC=$?; check "Alt+drag still moves the window in use ($G)" $RC
+newwin gc -t "Opens over it, unfocused" -w 300 -h 200 -c 668833 -s 90 -p 250,150 -N 0; sec 0.5
+[ "$($GC $GA)" = "held" ]; check "once something covers it, it is grabbed again" $?
+"$XDO" move 170 130 click 1; sec 0.5
+[ "$(stackpos "$GA")" -gt "$(stackpos "$LAST_ID")" ] && [ "$($GC $GA)" = "free" ]; check "so a click raises it, and then it is free again" $?
+stop_wm; stop_clients
+printf 'focus_mode = follow\n' >"$TMP/c59.conf"; export TIEWM_CONFIG="$TMP/c59.conf"; start_wm
+newwin gf -t "Follow" -w 300 -h 200 -c 336688 -s 60 -p 100,100; sec 0.5
+[ "$($GC $LAST_ID)" = "held" ]; check "with focus_mode = follow the grab stays (a click must still raise)" $?
+export TIEWM_CONFIG="$TMP/none.conf"
+stop_wm
+
 echo
 echo "passed $PASS, failed $FAIL"
 [ "$FAIL" -eq 0 ]

@@ -105,6 +105,7 @@ type
     aCompCube, aKeepsMapped: TAtom;
     aUserTime, aUserTimeWin, aFsMonitors, aGtkWorkareas, aRestore: TAtom;
     FHadCover: Boolean;      { the last restack found a window covering a screen }
+    FFreeClient: TClient;    { the window whose clicks tiewm leaves alone, see SyncGrabs }
     { set while a compositor wants windows of other workspaces left mapped }
     FKeepOwner: TWindow;
     FActions: array[0..11] of TAtom;
@@ -194,6 +195,9 @@ type
     procedure Unmanage(C: TClient; Destroyed: Boolean);
     procedure ScanExisting;
     procedure Repaint(C: TClient; Force: Boolean);
+    procedure GrabClicks(C: TClient; All: Boolean);
+    function NothingOver(C: TClient): Boolean;
+    procedure SyncGrabs;
     procedure SetFrameGeometry(C: TClient; NX, NY, NW, NH: Integer);
     procedure SendConfigure(C: TClient);
     function Ext(C: TClient): TExt;
@@ -1675,6 +1679,78 @@ begin
   XFree(D);
 end;
 
+{ ---- click grabs ---- }
+
+{ All: passive sync grab of every button, so a click can focus and raise before it is replayed to
+  the app. Otherwise only Alt+left / Alt+right (move, resize); everything else goes to the app
+  directly. }
+procedure TWM.GrabClicks(C: TClient; All: Boolean);
+const
+  Locks: array[0..3] of cuint = (0, LockMask, Mod2Mask, LockMask or Mod2Mask);
+var
+  B, K: Integer;
+begin
+  XUngrabButton(FDpy, AnyButton, AnyModifier, C.Win);
+  if All then
+    XGrabButton(FDpy, AnyButton, AnyModifier, C.Win, 0, ButtonPressMask or ButtonReleaseMask,
+      GrabModeSync, GrabModeAsync, None, None)
+  else
+    for B in [1, 3] do
+      for K := 0 to High(Locks) do
+        XGrabButton(FDpy, B, Mod1Mask or Locks[K], C.Win, 0, ButtonPressMask or ButtonReleaseMask,
+          GrabModeSync, GrabModeAsync, None, None);
+end;
+
+{ no other window's frame lies over C, so raising it would change nothing }
+function TWM.NothingOver(C: TClient): Boolean;
+var
+  Rt, Par: TWindow;
+  Kids: PWindow;
+  N: cuint;
+  I: Integer;
+  T: TClient;
+begin
+  Result := False;
+  Kids := nil;
+  if XQueryTree(FDpy, FRoot, @Rt, @Par, @Kids, @N) = 0 then Exit;
+  Result := True;
+  for I := Integer(N) - 1 downto 0 do      { topmost first }
+  begin
+    if Kids[I] = C.Frame then Break;
+    T := FindFrame(Kids[I]);
+    if (T <> nil) and VisibleNow(T) and (T.X < C.X + C.W) and (C.X < T.X + T.W) and (T.Y < C.Y + C.H) and
+       (C.Y < T.Y + T.H) then
+    begin
+      Result := False;
+      Break;
+    end;
+  end;
+  if Kids <> nil then XFree(Kids);
+end;
+
+{ The window in use, when nothing covers it, gets its clicks as if there were no window manager:
+  intercepting them (and focusing and restacking again on each one) upsets some apps; Steam's menus
+  then pass the click on to what is behind them. Every other window keeps the full grab. }
+procedure TWM.SyncGrabs;
+var
+  Want: TClient;
+  F: TWindow;
+  Rev: cint;
+begin
+  Want := nil;
+  if (not FCfg.FocusFollows) and (FFocused <> nil) and (not FFocused.Iconic) and VisibleNow(FFocused) and
+     (ModalBlocker(FFocused) = nil) then
+  begin
+    { if the focus has fallen back to nothing, a click has to bring it here again }
+    XGetInputFocus(FDpy, @F, @Rev);
+    if (F <> None) and (F <> PointerRoot) and (F <> FRoot) and NothingOver(FFocused) then Want := FFocused;
+  end;
+  if Want = FFreeClient then Exit;
+  if (FFreeClient <> nil) and (FClients.IndexOf(FFreeClient) >= 0) then GrabClicks(FFreeClient, True);
+  if Want <> nil then GrabClicks(Want, False);
+  FFreeClient := Want;
+end;
+
 procedure TWM.Manage(Win: TWindow; Startup: Boolean);
 var
   Atr: TXWindowAttributes;
@@ -1807,10 +1883,8 @@ begin
   XResizeWindow(FDpy, Win, CW, CH);
   SetA.event_mask := PropertyChangeMask or FocusChangeMask;
   XChangeWindowAttributes(FDpy, Win, CWEventMask, @SetA);
-  { passive sync grab: lets us focus/raise on click, then replay the click to the app }
-  XGrabButton(FDpy, AnyButton, AnyModifier, Win, 0, ButtonPressMask or ButtonReleaseMask,
-    GrabModeSync, GrabModeAsync, None, None);
   FClients.Add(C);
+  GrabClicks(C, True);
   FMru.Add(C);
   Repaint(C, True);
   if C.StartIconic then
@@ -1873,6 +1947,7 @@ begin
   Log(Format('unmanage 0x%x destroyed=%d', [C.Win, Ord(Destroyed)]));
   if FDrag <> dgNone then if FDragClient = C then EndDrag;
   if FPressClient = C then FPressClient := nil;
+  if FFreeClient = C then FFreeClient := nil;
   if not Destroyed then
   begin
     XUnmapWindow(FDpy, C.Frame);
@@ -4055,6 +4130,7 @@ begin
     end;
     PollMonitors;
     PollFocusFollow;
+    SyncGrabs;
     XFlush(FDpy);
     fpFD_ZERO(Fds);
     fpFD_SET(Fd, Fds);

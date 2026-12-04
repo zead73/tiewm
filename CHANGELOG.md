@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1 (2026-12-04)
+
+- **Fixed: menus in Steam passed clicks through to what was behind them** (right-click a game, Manage, Uninstall did
+  nothing). tiewm intercepted every click, also in the window already in use, and focused and restacked it again before
+  passing the click on. The focused window now gets its clicks directly while nothing covers it (Alt+drag still works; with
+  `focus_mode = follow` nothing changes). Scenario section 59.
+
 ## 0.7.0 (2026-11-29)
 
 - **Window states survive a restart** of tiewm (maximized, fullscreen, shaded, above...), restore geometry included.
